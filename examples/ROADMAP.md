@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 1 of 13 built**, [`agent-column`](agent-column/). Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 2 of 13 built**, [`agent-column`](agent-column/) and [`codepilot`](codepilot/). Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -12,7 +12,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | # | Example | The job | Phase | Size | Status | Issue |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | [`agent-column`](#1-agent-column) | Run an agent once per row of a CSV | 1 | S–M | [built](agent-column/) | [#131](https://github.com/aenawi/uhp-go/issues/131) |
-| 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | planned | [#132](https://github.com/aenawi/uhp-go/issues/132) |
+| 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | [built](codepilot/) | [#132](https://github.com/aenawi/uhp-go/issues/132) |
 | 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | planned | [#133](https://github.com/aenawi/uhp-go/issues/133) |
 | 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | planned | [#134](https://github.com/aenawi/uhp-go/issues/134) |
 | 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | planned | [#135](https://github.com/aenawi/uhp-go/issues/135) |
@@ -128,6 +128,9 @@ tickets, research 50 leads, draft 300 product descriptions.
 
 ### 2. codepilot
 
+**Built:** [`examples/codepilot`](codepilot/). The plan below is updated to match what was
+built, and the example's README has the detail.
+
 **The job.** Put a coding agent inside your own product without giving your users' browsers
 your API key.
 
@@ -136,24 +139,31 @@ your API key.
 - One Go binary: an HTTP server and an embedded single page (`embed`). The UHP key stays on the
   server, and the browser talks only to this server.
 - A message becomes `Client.Stream`, re-sent to the browser as Server-Sent Events and flushed
-  per event.
+  per event, with keep-alive comments through a silence.
+- The page gives each message an id and keeps it for every retry. The `Idempotency-Key` is a
+  hash of the user and that id, so a retried message is one task.
 - A follow-up carries `previous_response_id`. A second message while one is running gets
   `session_busy`, and the page says the agent is still working.
 - Stop calls `Client.Cancel`. Closing the tab does not stop the agent; only Stop does.
 - A reload mid-run reattaches with `ResumeStream` (the original key and the last sequence
-  seen), and falls back to `Client.Get`, which is always authoritative.
-- A sidebar lists the user's sessions (`ListSessions`, `SessionTurns`). Two demo users show
+  seen, never from zero, so a server that forgot the key refuses rather than starting the agent
+  again), and falls back to `Client.Get`, which is always authoritative.
+- A sidebar lists the user's sessions (`ListSessions`, `SessionTurns`). `uhpd` has one
+  principal, so codepilot keeps its own record of who owns which session. Two demo users show
   that one cannot open, cancel or download the other's sessions, because ownership is checked
   on every route.
 - Files the agent wrote are listed (`SessionFiles`), downloaded (`Download`) with a safe
-  `Content-Disposition` (an ASCII fallback plus RFC 5987 `filename*`, so `报告.md` keeps its
+  `Content-Disposition` (an ASCII fallback plus RFC 8187 `filename*`, so `报告.md` keeps its
   name), or fetched together as a zip (`SessionArchive`).
 - An activity tab follows every task on the harness live (`StreamHarness`, where `uhpgo.Event`
-  names the task each event belongs to), with a Stop button per task.
+  names the task each event belongs to), with a Stop button per task. `Stream.NextInto` was
+  added to `uhp` for this: a stream had no way to keep the fields a server adds to an event.
 
-**Shows.** `Stream`, `ResumeStream`, `Get`, `Cancel`, sessions, files out, `StreamHarness`.
+**Shows.** `Stream`, `ResumeStream`, `Get`, `Cancel`, idempotency, sessions, files out,
+`StreamHarness`.
 
-**Go.** `net/http`, `http.Flusher`, `embed`, request contexts.
+**Go.** `net/http`, `http.ResponseController`, `embed`, request contexts,
+`http.CrossOriginProtection`.
 
 **Needs.** `streaming`, `sessions`, `cancellation`, plus `files_output` for the files panel.
 
@@ -426,9 +436,10 @@ this repository's CI.
 
 ## Server work that would make Phase 1 better
 
-- **Tool calls as output items.** `uhpd` does not report tool calls as output items yet, so a
-  live view shows text but not "the agent is running grep". `codepilot` and `bakeoff` would use
-  this, and conformance check T-12 would stop skipping.
+- **Tool calls on every base.** `uhpd` reports tool calls as output items on `claude-code`
+  only; the other four bases count their calls for `max_step` without naming them. `codepilot`
+  shows each call as it happens wherever one arrives, so elsewhere a live view shows text but
+  not "the agent is running grep". `bakeoff` would use them too.
 - **Idempotency keys that survive a restart.** [api.md](../docs/api.md#idempotency) already
   names this as its own issue. With it, `agent-column` would not need its own checkpoint for
   that case.

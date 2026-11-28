@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codepilot</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <span class="brand">codepilot</span>
+  <span class="harness" id="harness"></span>
+  <span class="spacer"></span>
+  <span id="who" hidden><span id="user"></span> <button type="button" id="signout" class="quiet">Sign out</button></span>
+</header>
+
+<section id="signin" class="signin" hidden>
+  <h1>Sign in</h1>
+  <p>Two demo users, so you can check that neither can open the other's conversations.</p>
+  <div id="users" class="users"></div>
+  <p class="note">This sign-in is a stand-in. Put your product's own login in its place.</p>
+</section>
+
+<div id="workspace" class="workspace" hidden>
+  <nav class="sidebar">
+    <button type="button" id="new-chat" class="primary">New conversation</button>
+    <ul id="sessions" class="sessions"></ul>
+  </nav>
+
+  <main class="main">
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="tab-chat" aria-selected="true">Chat</button>
+      <button type="button" role="tab" id="tab-activity" aria-selected="false">Activity</button>
+    </div>
+
+    <section id="chat" class="chat">
+      <div id="notice" class="notice" hidden></div>
+      <ol id="transcript" class="transcript"></ol>
+      <form id="composer" class="composer">
+        <textarea id="message" rows="3" placeholder="Ask the agent to do something. Ctrl+Enter sends." required></textarea>
+        <div class="actions">
+          <button type="submit" class="primary">Send</button>
+          <button type="button" id="stop" class="danger" hidden>Stop</button>
+        </div>
+      </form>
+      <section id="files" class="files" hidden>
+        <h2>Files <a id="archive" class="quiet" href="#" download>Download all (.zip)</a></h2>
+        <ul id="file-list"></ul>
+      </section>
+    </section>
+
+    <section id="activity" class="activity" hidden>
+      <p class="note">Every task of yours on this harness, as it runs, whichever tab started it.</p>
+      <ul id="tasks" class="tasks"></ul>
+    </section>
+  </main>
+</div>
+</body>
+</html>

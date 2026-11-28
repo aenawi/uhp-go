@@ -369,6 +369,143 @@ func TestStreamingFromZeroSendsNoResumeHeader(t *testing.T) {
 	}
 }
 
+// A harness feed keeps a window, not a history, so one opened with no resume
+// point starts at the oldest event the server still holds, which on a busy
+// harness is not event zero. The stream takes its numbering from there and
+// checks the rest; refusing the first event would make the feed unusable
+// exactly when it is busiest, and every reconnection from zero would be refused
+// the same way. A task's stream and a resumed feed are still held to their
+// starting number.
+func TestAFreshFeedStartsWhereTheServerWindowDoes(t *testing.T) {
+	serve := func(seqs ...int) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("UHP-Version", Version)
+			for _, n := range seqs {
+				fmt.Fprintf(w, "id: %d\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":%d,\"delta\":\"x\"}\n\n", n, n)
+			}
+		}
+	}
+
+	c, _ := stubServer(t, serve(512, 513, 515))
+	feed, err := c.StreamHarness(context.Background(), "chrn_x", 0)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	for _, want := range []int{512, 513} {
+		ev, err := feed.Next()
+		if err != nil || ev.SequenceNumber != want {
+			t.Fatalf("event %d: %+v, %v", want, ev, err)
+		}
+	}
+	var gap *GapError
+	if _, err := feed.Next(); !errors.As(err, &gap) || gap.Expected != 514 {
+		t.Errorf("after 513 came 515: err = %v, want a gap expecting 514", err)
+	}
+	if feed.ResumeFrom() != 514 {
+		t.Errorf("ResumeFrom = %d, want 514", feed.ResumeFrom())
+	}
+	_ = feed.Close()
+
+	c, _ = stubServer(t, serve(7))
+	resumed, err := c.StreamHarness(context.Background(), "chrn_x", 5)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if _, err := resumed.Next(); !errors.As(err, &gap) || gap.Expected != 5 {
+		t.Errorf("a feed resumed from 5 began at 7: err = %v, want a gap expecting 5", err)
+	}
+	_ = resumed.Close()
+
+	c, _ = stubServer(t, serve(3))
+	task, err := c.Stream(context.Background(), CreateResponseRequest{Input: "hi"}, "key-1")
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if _, err := task.Next(); !errors.As(err, &gap) || gap.Expected != 0 {
+		t.Errorf("a task's stream began at 3: err = %v, want a gap expecting 0", err)
+	}
+	_ = task.Close()
+}
+
+// A harness feed carries every task on a harness at once, and a delta names an
+// item rather than a response, so a server that wants its feed to be readable
+// adds the task's ids to each event. [Event] has no field for them, so NextInto
+// has to hand back both halves: the protocol event, sequence-checked and with
+// its type repaired as Next would, and the frame decoded into the caller's type.
+func TestNextIntoKeepsAnEventsExtensions(t *testing.T) {
+	c, _ := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("UHP-Version", Version)
+		fmt.Fprint(w, "id: 0\nevent: response.output_text.delta\n"+
+			"data: {\"type\":\"response.output_text.delta\",\"sequence_number\":0,\"delta\":\"hi\",\"response_id\":\"resp_a\",\"session_id\":\"sess_a\"}\n\n")
+		// No `type` in the payload: Next repairs it from the event line, and
+		// the extension type sees the frame as it arrived.
+		fmt.Fprint(w, "id: 1\nevent: response.output_text.delta\n"+
+			"data: {\"sequence_number\":1,\"delta\":\"yo\",\"response_id\":\"resp_b\"}\n\n")
+		// An event whose extension field is the wrong shape for the caller's
+		// type: the event still arrives, and so does the error.
+		fmt.Fprint(w, "id: 2\nevent: response.output_text.delta\n"+
+			"data: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"response_id\":7}\n\n")
+		fmt.Fprint(w, "id: 3\nevent: response.output_text.delta\n"+
+			"data: {\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"response_id\":\"resp_a\"}\n\n")
+	})
+
+	type feedEvent struct {
+		Event
+		ResponseID string `json:"response_id"`
+		SessionID  string `json:"session_id"`
+	}
+	stream, err := c.StreamHarness(context.Background(), "chrn_x", 0)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	var first feedEvent
+	ev, err := stream.NextInto(&first)
+	if err != nil {
+		t.Fatalf("event 0: %v", err)
+	}
+	if ev.Type != EventOutputTextDelta || ev.Delta != "hi" || ev.SequenceNumber != 0 {
+		t.Errorf("event 0 = %+v", ev)
+	}
+	if first.ResponseID != "resp_a" || first.SessionID != "sess_a" || first.Delta != "hi" {
+		t.Errorf("extension 0 = %+v, want resp_a in sess_a saying hi", first)
+	}
+
+	var second feedEvent
+	ev, err = stream.NextInto(&second)
+	if err != nil {
+		t.Fatalf("event 1: %v", err)
+	}
+	if ev.Type != EventOutputTextDelta {
+		t.Errorf("event 1 type = %q; Next fills an absent type from the event line", ev.Type)
+	}
+	if second.ResponseID != "resp_b" || second.Type != "" {
+		t.Errorf("extension 1 = %+v, want resp_b decoded from the frame as sent", second)
+	}
+
+	var third feedEvent
+	ev, err = stream.NextInto(&third)
+	var frame *FrameError
+	if !errors.As(err, &frame) {
+		t.Fatalf("event 2: err = %v, want a FrameError", err)
+	}
+	if ev.SequenceNumber != 2 {
+		t.Errorf("event 2 = %+v; the protocol half still arrives", ev)
+	}
+
+	// And the stream moved past it, so the next event is not a gap.
+	var fourth feedEvent
+	if _, err := stream.NextInto(&fourth); err != nil || fourth.ResponseID != "resp_a" {
+		t.Fatalf("event 3: %+v, %v", fourth, err)
+	}
+	if _, err := stream.NextInto(&fourth); !errors.Is(err, io.EOF) {
+		t.Errorf("after the last event: %v, want io.EOF", err)
+	}
+}
+
 // Every object in the schema is `additionalProperties: true`, so a server is
 // entitled to extend the harness object and this repository's does — with
 // `status`, `models` and `capabilities`, which is how a client learns whether a
