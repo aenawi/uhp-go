@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: planned. Nothing here is built yet.** Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 1 of 13 built**, [`agent-column`](agent-column/). Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -11,7 +11,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 
 | # | Example | The job | Phase | Size | Status | Issue |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | [`agent-column`](#1-agent-column) | Run an agent once per row of a CSV | 1 | S–M | planned | [#131](https://github.com/aenawi/uhp-go/issues/131) |
+| 1 | [`agent-column`](#1-agent-column) | Run an agent once per row of a CSV | 1 | S–M | [built](agent-column/) | [#131](https://github.com/aenawi/uhp-go/issues/131) |
 | 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | planned | [#132](https://github.com/aenawi/uhp-go/issues/132) |
 | 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | planned | [#133](https://github.com/aenawi/uhp-go/issues/133) |
 | 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | planned | [#134](https://github.com/aenawi/uhp-go/issues/134) |
@@ -76,6 +76,9 @@ uses is already on `main`.
 
 ### 1. agent-column
 
+**Built:** [`examples/agent-column`](agent-column/). The plan below is updated to match what
+was built, and the example's README has the detail.
+
 **The job.** Do the same piece of work for every row of a spreadsheet: triage 200 support
 tickets, research 50 leads, draft 300 product descriptions.
 
@@ -83,31 +86,37 @@ tickets, research 50 leads, draft 300 product descriptions.
 
 - Reads a CSV and a `text/template` prompt that names columns:
   `--prompt 'Classify: {{.subject}} — {{.body}}. One word: bug, billing or feature.'`
-- One task per row with `Client.Create`, `--concurrency` at a time (default 4). `uhpd` runs 8
-  harness processes at once by default (`UHP_MAX_CONCURRENT_RUNS`) and answers
-  `503 harness_unavailable` above that, which is retried with the same key.
-- Each row's `Idempotency-Key` is a hash of harness, model, prompt and the row's values. `uhpd`
-  binds an answer to the key, not to the body ([api.md](../docs/api.md#idempotency)), so the key
-  has to change when the row or the prompt does. Re-running after the *client* crashed collects
-  finished rows instead of paying for them again.
-- Writes `out.csv`: the input columns plus `answer`, `status`, `response_id`, `session_id` and
-  `files`. A row already `completed` is skipped on a re-run and read back with `Client.Get`.
-  That checkpoint is the example's own, because `uhpd` keeps keys in memory for 24 hours after a
-  run ends and forgets them on restart.
+- One task per row, `--concurrency` at a time (default 4). `uhpd` runs 8 harness processes at
+  once by default (`UHP_MAX_CONCURRENT_RUNS`) and answers `503 harness_unavailable` above that,
+  which is retried with the same key.
+- Each task is created with `Client.Stream` rather than `Client.Create`, for its first event.
+  `Create` returns nothing until the task is over, and both the second Ctrl-C and the crash
+  checkpoint need the task's id while it is still running. The rest of the stream is ignored,
+  and a dropped stream falls back to `Client.Get`.
+- Each row's `Idempotency-Key` is a hash of harness, model and the prompt as rendered for that
+  row, plus an attempt number. `uhpd` binds an answer to the key, not to the body
+  ([api.md](../docs/api.md#idempotency)), so the key has to change when the row or the prompt
+  does, and the attempt number goes up when a row that ended without an answer is run again.
+- Writes `out.csv`: the input columns plus `answer` and six bookkeeping columns named after it
+  (`answer_status`, `answer_detail`, `answer_response_id`, `answer_session_id`, `answer_files`,
+  `answer_key`); `--column` renames all seven. A row is saved as `in_progress`, with its task's
+  id, the moment the task is named. On a re-run a `completed` row is skipped, an `in_progress`
+  one is read back with `Client.Get`, and the rest start. That checkpoint is the example's own,
+  because `uhpd` keeps keys in memory for 24 hours after a run ends and forgets them on restart.
 - Budgets per task (`--max-step`, `--timeout`). An `incomplete` row is marked as incomplete,
   never written as an answer.
 - Errors by class: `quota_exhausted` stops the batch, `rate_limited` and `harness_unavailable`
   back off and retry with the same key, and `invalid_input` fails that row and moves on.
 - The first Ctrl-C stops starting rows and waits. A second one cancels the tasks in flight
   (`Client.Cancel`).
-- `--files` downloads each row's artifacts to `out/<row>/` (`SessionFiles`, `Download`).
+- `--files` downloads each completed row's artifacts into a directory of its own under `out/` (`SessionFiles`, `Download`).
 
-**Shows.** `Create`, `Get`, `Cancel`, idempotency, step and time budgets, `AsError` codes,
-`SessionFiles`, `Download`.
+**Shows.** `Stream` for a task's id, `Get`, `Cancel`, idempotency, step and time budgets,
+`AsError` codes, `SessionFiles`, `Download`.
 
-**Go.** A bounded worker pool, `encoding/csv`, `text/template`, `signal.NotifyContext`.
+**Go.** A bounded worker pool, `encoding/csv`, `text/template`, `os/signal`.
 
-**Needs.** Core only, plus `files_output` for `--files`.
+**Needs.** `streaming`, plus `files_output` for `--files`.
 
 **Idea from.** The Sheets kit's "agent column" (idea only).
 

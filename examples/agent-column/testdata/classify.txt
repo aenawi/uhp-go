@@ -1,0 +1,5 @@
+Classify this support ticket as bug, billing or feature. Answer with that one word and nothing else.
+
+Subject: {{.subject}}
+
+{{.body}}
