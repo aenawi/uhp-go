@@ -116,7 +116,10 @@ One tool call an agent makes inside a Task. The unit `max_step` bounds, and it i
 rather than a round because rounds do not survive contact with the CLIs: `opencode` grouped
 the same five writes into five of its own "steps" in one capture and into one in the next, so
 a ceiling counted that way would never fire. A turn in which the agent only talks is not a
-Step, or `max_step: 1` would break a task that answers without touching anything.
+Step, or `max_step: 1` would break a task that answers without touching anything. Nor is
+Claude Code's `ToolSearch`, which loads a deferred tool's definition before the agent can call
+it: that is the CLI paging in a schema, and counting it spent `max_step: 1` before any work.
+Where the base names a Step, it is also reported, as a `function_call` item on the Response.
 "Step" over "Round" because the wire word is the protocol's and not ours to change, even
 though the schema calls the field a "tool-call round" budget and defines a round no further.
 Established per base by capture rather than assumed — see
@@ -188,5 +191,19 @@ _Avoid_: Level, Tier, Compliance level
 **Protocol version**:
 A date, `YYYY-MM-DD`, naming a published version of UHP. Immutable in structure once
 published: within a version, fields may be added but never renamed, removed, or
-redefined.
+redefined. This server serves all five published versions from one code path, `2026-10-19`
+by default, and a rule one version tightened applies to requests in that version and later
+only — see [ADR-0011](docs/adr/0011-every-published-version-from-one-code-path.md).
 _Avoid_: API version, Semver, Release
+
+**Interrupted**:
+A Task the server itself cut short — a restart, a crash, a shutdown — rather than one the
+work ended, a Budget stopped, or a client cancelled. Reported `failed`, with
+`error.detail.reason: "interrupted"`, because Lifecycle §3 reserves `incomplete` for a Budget
+or a question and `cancelled` for a request. A run lives in the process that started it, so
+the next process finds these at boot and settles them; until then they read `in_progress`.
+A Task that asked not to be stored is dropped instead, since the one answer it was owed went
+with the process. Continued like any other Task, with `previous_response_id`; the protocol's
+`resume` item is a capability this server reports false.
+_Avoid_: Crashed, Aborted, Orphaned (that is the state before the next process settles it),
+Cancelled (that is a client's request)

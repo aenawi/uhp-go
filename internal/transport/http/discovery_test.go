@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/aenawi/uhp-go/uhp"
@@ -252,5 +253,71 @@ func TestFullRequiresSessionSharingEvenThoughTheSuiteDoesNot(t *testing.T) {
 	caps, _ := body["capabilities"].(map[string]any)
 	if caps["session_sharing"] != false {
 		t.Fatalf("session_sharing %v, want false", caps["session_sharing"])
+	}
+}
+
+// All five published versions are served from one code path, the newest by
+// default, and each answers in its own name: Lifecycle §1 forbids serving a
+// version other than the one asked for.
+func TestEveryPublishedVersionIsServedAndTheNewestIsTheDefault(t *testing.T) {
+	srv := newTestServer()
+	status, body := callJSON(t, srv, "GET", "/v1/uhp", "")
+	if status != 200 {
+		t.Fatalf("discovery: %d", status)
+	}
+	if body["default_version"] != "2026-10-19" {
+		t.Errorf("default_version = %v, want 2026-10-19", body["default_version"])
+	}
+	versions, _ := body["versions"].([]any)
+	want := []string{"2026-10-19", "2026-10-04", "2026-09-28", "2026-09-12", "2026-08-11"}
+	if len(versions) != len(want) {
+		t.Fatalf("versions = %v, want %v", versions, want)
+	}
+	for i, v := range want {
+		if versions[i] != v {
+			t.Errorf("versions[%d] = %v, want %s", i, versions[i], v)
+		}
+		code, _ := callVersion(t, srv, v, "GET", "/v1/uhp", "")
+		if code != 200 {
+			t.Errorf("UHP-Version %s: status %d", v, code)
+		}
+	}
+	for _, v := range want {
+		req := httptest.NewRequest("GET", "/v1/uhp", nil)
+		req.Header.Set("UHP-Version", v)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if got := w.Header().Get("UHP-Version"); got != v {
+			t.Errorf("asked for %s, served %s", v, got)
+		}
+	}
+}
+
+// Lifecycle §2: a server MUST report false for a capability it does not
+// implement rather than omit it. These are the nine 2026-09-12 through
+// 2026-10-19 added, none of which this server offers — harness_retirement
+// false being the rule it follows rather than a gap: a deleted harness's
+// sessions are kept.
+func TestTheCapabilitiesThisServerLacksAreReportedFalseNotOmitted(t *testing.T) {
+	_, body := callJSON(t, newTestServer(), "GET", "/v1/uhp", "")
+	caps, ok := body["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("no capabilities object: %v", body)
+	}
+	for _, c := range []string{
+		"harness_retirement", "input_history", "input_requests", "resume", "session_branching",
+		"harness_idempotency", "plugins", "environments", "memories",
+	} {
+		v, present := caps[c]
+		if !present {
+			t.Errorf("capability %s is omitted; Lifecycle §2 requires an explicit false", c)
+			continue
+		}
+		if v != false {
+			t.Errorf("capability %s = %v, want false", c, v)
+		}
+	}
+	if _, present := body["plugin_schemas"]; present {
+		t.Errorf("plugin_schemas = %v on a server that reports plugins false", body["plugin_schemas"])
 	}
 }

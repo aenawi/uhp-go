@@ -442,3 +442,88 @@ func TestListHarnessesIntoAcceptsAnEmptyList(t *testing.T) {
 		t.Errorf("harnesses = %+v, want none", all)
 	}
 }
+
+// olderServer serves only 2026-08-11, as a server built before the later
+// versions were published does: anything else is refused the way Lifecycle §1
+// says, with the versions it does serve listed. It records each version asked
+// for and each body received.
+func olderServer(t *testing.T) (*Client, *[]string, *[]string) {
+	t.Helper()
+	var asked, bodies []string
+	c, _ := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Header.Get("UHP-Version"))
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if v := r.Header.Get("UHP-Version"); v != "" && v != "2026-08-11" {
+			w.Header().Set("UHP-Version", "2026-08-11")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(ErrorEnvelope{Error: Error{
+				Type: ErrorTypeInvalidRequest, Code: CodeUnsupportedProtocolVersion,
+				Message: "this server cannot serve UHP version " + v,
+				Detail:  map[string]any{"supported": []string{"2026-08-11"}},
+			}})
+			return
+		}
+		w.Header().Set("UHP-Version", "2026-08-11")
+		_ = json.NewEncoder(w).Encode(Harness{ID: "chrn_1", Object: "harness", Name: "x", Base: "b"})
+	})
+	return c, &asked, &bodies
+}
+
+// A client built against 2026-10-19 keeps working against a server that has not
+// heard of it. The server refuses the version and lists the ones it serves; the
+// client asks once more for the newest of those it can decode, with the same
+// body, and accepts the answer in that version.
+func TestClientFallsBackToAnOlderVersionTheServerLists(t *testing.T) {
+	c, asked, bodies := olderServer(t)
+
+	h, err := c.CreateHarness(context.Background(), HarnessCreate{Name: "x", Base: "b"})
+	if err != nil {
+		t.Fatalf("create against a 2026-08-11 server: %v", err)
+	}
+	if h.ID != "chrn_1" {
+		t.Errorf("harness = %+v", h)
+	}
+	if len(*asked) != 2 || (*asked)[0] != Version || (*asked)[1] != "2026-08-11" {
+		t.Fatalf("versions asked = %v, want [%s 2026-08-11]", *asked, Version)
+	}
+	if (*bodies)[0] == "" || (*bodies)[1] != (*bodies)[0] {
+		t.Errorf("bodies = %q, want the same body sent twice", *bodies)
+	}
+}
+
+// A caller that named a version asked for exactly that one, and is told the
+// server cannot serve it rather than quietly given another.
+func TestClientWithAPinnedVersionDoesNotFallBack(t *testing.T) {
+	c, asked, _ := olderServer(t)
+	c.Version = "2026-10-19"
+
+	_, err := c.CreateHarness(context.Background(), HarnessCreate{Name: "x", Base: "b"})
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeUnsupportedProtocolVersion {
+		t.Fatalf("err = %v, want unsupported_protocol_version", err)
+	}
+	if len(*asked) != 1 {
+		t.Errorf("versions asked = %v, want one request", *asked)
+	}
+}
+
+// A server that lists only versions these types cannot decode leaves nothing to
+// fall back to, and the refusal is the answer — once, not in a loop.
+func TestClientDoesNotFallBackToAVersionItCannotDecode(t *testing.T) {
+	var requests atomic.Int32
+	c, _ := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(ErrorEnvelope{Error: Error{
+			Type: ErrorTypeInvalidRequest, Code: CodeUnsupportedProtocolVersion, Message: "no",
+			Detail: map[string]any{"supported": []string{"2031-01-01"}},
+		}})
+	})
+	if _, err := c.Discover(context.Background()); err == nil {
+		t.Fatal("discover succeeded against a server that serves no version this client knows")
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}

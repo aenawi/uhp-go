@@ -152,10 +152,10 @@ func TestAStepBudgetStopsTheRunAndReportsIncomplete(t *testing.T) {
 	if got.Error != nil {
 		t.Errorf("error = %+v, want null: a budget is not a failure", got.Error)
 	}
-	if got.IncompleteDetails["reason"] != harness.ReasonMaxStep {
+	if got.IncompleteDetails["reason"] != harness.ReasonMaxSteps {
 		t.Errorf("incomplete_details = %+v, want reason %q — a step ceiling reported as "+
 			"`timeout` tells a client to wait when what it needs is more steps",
-			got.IncompleteDetails, harness.ReasonMaxStep)
+			got.IncompleteDetails, harness.ReasonMaxSteps)
 	}
 }
 

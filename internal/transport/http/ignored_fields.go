@@ -36,9 +36,15 @@ const (
 
 // droppedField is one entry: the schema property name, and whether it is on the
 // list by decision or by omission.
+//
+// asks, when set, is what makes a value of the field a request this server did
+// not honour. Most fields ask for something by being present at all, which is
+// carriesInstruction; a boolean whose default is false asks for nothing when it
+// is false, and saying it was ignored would be saying something untrue.
 type droppedField struct {
 	name   string
 	status droppedStatus
+	asks   func(json.RawMessage) bool
 }
 
 // droppableFields are the schema's request properties this server accepts and
@@ -56,18 +62,29 @@ type droppedField struct {
 // names them and both statuses is what does. Two have left it by being
 // implemented: `background` (ADR-0005, #78) and `max_step` (ADR-0009, #72).
 //
-// What remains is the three ADR-0007 declined, and the list is now entirely
-// decisions. That is worth reading as a fact rather than as a to-do: the
+// Three of what remains are ADR-0007's declines, and they are decisions: the
 // obstacle is the same one three times over — this server drives five CLIs
 // rather than talking to a model — and none of the three is waiting on
 // somebody's afternoon.
+//
+// The fourth is `branch`, which 2026-10-19 added, and it is pending rather
+// than declined. It asks for a capability, session_branching, that this server
+// reports false and has not decided against: branching needs a checkpoint of
+// the working directory at every response, which nothing here keeps yet.
+// Sessions §1.1 lets a server without the capability ignore the field and
+// continue the original session, and this server does — so a client that sent
+// `branch: true` anyway is told so here, rather than left to notice that
+// `metadata.session_id` did not change.
 var droppableFields = []droppedField{
-	{"max_output_tokens", declined}, // ADR-0007: no base takes it, and nothing
+	{"max_output_tokens", declined, nil}, // ADR-0007: no base takes it, and nothing
 	// can count tokens before the run that generated them is over.
-	{"tools", declined}, // ADR-0007: the schema does not describe these
+	{"tools", declined, nil}, // ADR-0007: the schema does not describe these
 	// objects, and guessing what they are would be inventing protocol.
-	{"include", declined}, // ADR-0007: no agreed vocabulary, and no extra
+	{"include", declined, nil}, // ADR-0007: no agreed vocabulary, and no extra
 	// content to return even if there were one.
+	{"branch", pending, isTrue}, // session_branching, reported false. Only
+	// `true` asks for a branch; `false` and null are the continuation this
+	// server performs anyway.
 }
 
 // ignoredFields names which of the above this request actually sent, for
@@ -85,12 +102,22 @@ func ignoredFields(present map[string]json.RawMessage) []string {
 	var out []string
 	for _, field := range droppableFields {
 		raw, sent := present[field.name]
-		if !sent || !carriesInstruction(raw) {
+		asks := field.asks
+		if asks == nil {
+			asks = carriesInstruction
+		}
+		if !sent || !asks(raw) {
 			continue
 		}
 		out = append(out, field.name)
 	}
 	return out
+}
+
+// isTrue reports whether a value is the JSON literal true, which is the only
+// value of a false-by-default flag that asks for anything.
+func isTrue(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("true"))
 }
 
 // carriesInstruction reports whether a field's value asks for something this

@@ -331,6 +331,31 @@ Nothing. All five bases are established: four narrate a countable call and
 `grok` bounds itself, which is what `TestEveryRegisteredBaseCanBeBounded`
 enforces for the sixth.
 
+## Claude Code's tool loader, and an MCP server's calls
+
+`claude-mcp.jsonl` is `claude` **2.1.332**, captured 2026-11-28 with the shipped invocation,
+an `--mcp-config` naming the conformance suite's public fixture
+(`https://uhp-fixture.harnessrouter.ai/mcp`) and `--allowedTools 'mcp__conformance-fixture__*'`,
+on the prompt: write `note.txt`, then call `uhp_steps` until it says the chain is done. It
+narrates one `Write`, one `ToolSearch`, and three calls to `mcp__conformance-fixture__uhp_steps`,
+each answered — and it is the evidence for two decisions in ADR-0009's amendment of that day:
+
+- **`ToolSearch` is not a step.** Claude Code defers an MCP server's tool definitions and loads
+  one with a call to `ToolSearch` (`{"query":"select:mcp__conformance-fixture__uhp_steps"}`,
+  answered with a `tool_reference` block) before the agent can use it. Counted, it spent
+  `max_step: 1` before the fixture's tool was called. Four steps here, not five.
+- **A configured server's tools have to be granted.** The same prompt without
+  `--allowedTools` was refused: "Claude requested permissions to use
+  mcp__conformance-fixture__uhp_steps, but you haven't granted it yet", with the server
+  connected and its tools listed. The `Write` beside it ran in both, because the capture
+  host's own settings allow it — `--allowedTools` adds to those rules rather than replacing
+  them.
+
+It was taken on a maintainer's machine rather than in a container, so it is trimmed harder than
+the captures above: every line type keeps an allow-list of keys (the `system`/`init` list is
+claude.jsonl's own), `rate_limit_event` lines are dropped, the `result` line keeps only what the
+parser reads, hook output is redacted, and absolute paths are rewritten to `/workspace`.
+
 ## Redactions
 
 `claude`'s `system` events carry the machine the capture was taken on: absolute

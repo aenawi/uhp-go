@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -99,7 +100,8 @@ func NewClaude(models []string) *CLIHarness {
 		ParseLine: parseClaudeLine,
 		// The `tool_use` blocks of an `assistant` message, which is claude
 		// asking for the tools before any of them runs. Five narrated for five
-		// files written — testdata/steps/claude.jsonl.
+		// files written — testdata/steps/claude.jsonl. ToolSearch is not one of
+		// them: see parseClaudeLine.
 		Steps: StepEdgeStart,
 
 		// Both flags were declared from Claude Code's documentation and, unlike
@@ -123,8 +125,34 @@ func NewClaude(models []string) *CLIHarness {
 		//   - A server the document does not name is not contacted — but only
 		//     because of `--strict-mcp-config` in BuildArgs. See there; it is
 		//     the half of §4.1 these two flags do not cover on their own.
-		MCPArgs: func(configPath string) []string {
-			return []string{"--mcp-config", configPath}
+		//
+		// What that probe did not show is that it passed `--allowedTools` for
+		// the configured server's tool, as scaffolding, and uhpd did not. In
+		// `-p` mode a tool needs a permission decision and there is nobody to
+		// ask, so on a host whose own settings do not already allow it, every
+		// call to a configured server's tool was refused: captured 2026-11-28
+		// against Claude Code 2.1.332, "Claude requested permissions to use
+		// mcp__conformance-fixture__uhp_steps, but you haven't granted it yet",
+		// with the server connected and its tools listed. A server connected
+		// and then unusable is MCP support advertised and not delivered.
+		//
+		// So the configured servers are granted, by name, and nothing else is:
+		// `mcp__<server>__*` is Claude Code's rule for every tool of one
+		// server, and `--allowedTools` adds to the host's own rules rather than
+		// replacing them — the same capture's Write call, allowed by the host's
+		// settings, still ran. A tool the harness disabled stays blocked, because
+		// Claude Code's deny rules win over its allow rules.
+		// testdata/steps/claude-mcp.jsonl is that run, three calls answered.
+		MCPArgs: func(configPath string, servers []string) []string {
+			args := []string{"--mcp-config", configPath}
+			if len(servers) > 0 {
+				allow := make([]string, 0, len(servers))
+				for _, name := range servers {
+					allow = append(allow, "mcp__"+name+"__*")
+				}
+				args = append(args, "--allowedTools", strings.Join(allow, ","))
+			}
+			return args
 		},
 		DisallowArgs: func(tools []string) []string {
 			return []string{"--disallowedTools", strings.Join(tools, ",")}
@@ -156,15 +184,14 @@ type claudeStreamEvent struct {
 	IsError bool   `json:"is_error"`
 	Result  string `json:"result"`
 
-	// Message is the finished assistant message. Only its content blocks are
-	// read, and only to count `tool_use` — the model asking for a tool, which
-	// is claude's start edge and one step of a `max_step` budget (#72). Its
-	// text is deliberately not read: the deltas below already carry the answer,
-	// and reading both would publish every answer twice.
+	// Message is a finished message. Only its content blocks are read: an
+	// `assistant` message's `tool_use` blocks — the model asking for a tool,
+	// which is claude's start edge and one step of a `max_step` budget (#72) —
+	// and a `user` message's `tool_result` blocks, which answer them. Its text
+	// is deliberately not read: the deltas below already carry the answer, and
+	// reading both would publish every answer twice.
 	Message struct {
-		Content []struct {
-			Type string `json:"type"`
-		} `json:"content"`
+		Content []claudeContentBlock `json:"content"`
 	} `json:"message"`
 
 	// Event is the raw Anthropic Messages API streaming event, carried
@@ -186,6 +213,57 @@ type claudeStreamEvent struct {
 		CacheReadTokens     int `json:"cache_read_input_tokens"`
 		CacheCreationTokens int `json:"cache_creation_input_tokens"`
 	} `json:"usage"`
+}
+
+// claudeContentBlock is one block of a finished message: a `tool_use` (ID,
+// Name, Input) or a `tool_result` (ToolUseID, Content). Other kinds are read
+// for their Type and nothing else.
+type claudeContentBlock struct {
+	Type string `json:"type"`
+
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+
+	ToolUseID string `json:"tool_use_id"`
+	// Content is a string, or a list of blocks — text, an image, or the
+	// `tool_reference` ToolSearch answers with. A failed call's content is its
+	// failure, in words; the `is_error` beside it has nowhere to go on the wire.
+	Content json.RawMessage `json:"content"`
+}
+
+// claudeToolSearch is Claude Code's tool for loading a deferred tool's
+// definition. See parseClaudeLine for why a call to it is not a step.
+const claudeToolSearch = "ToolSearch"
+
+// claudeToolOutput renders a `tool_result`'s content as the text a client
+// reads: the string itself, or the text blocks of a list joined by newlines,
+// with any other block named rather than dropped — an image is `[image]`, so
+// an output that was a picture does not read as one that was empty.
+func claudeToolOutput(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return string(raw)
+	}
+	parts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Type == "text" {
+			parts = append(parts, b.Text)
+		} else {
+			parts = append(parts, "["+b.Type+"]")
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func parseClaudeLine(line string) []RunUpdate {
@@ -271,11 +349,50 @@ func parseClaudeLine(line string) []RunUpdate {
 	// of those is a call the agent made. Establised against ground truth on
 	// disk: five files asked for, five files written, five blocks narrated —
 	// see testdata/steps/claude.jsonl and TestCapturedToolCallsMatchGroundTruth.
+	//
+	// Each step carries the call's id, name and arguments, and becomes a
+	// `function_call` item on the response (Tasks §3.1). The `user` message's
+	// `tool_result` is read too — not as a step, but as the call's
+	// `function_call_output`.
+	//
+	// ToolSearch is neither, and that is ADR-0009's amendment of 2026-11-28.
+	// Claude Code defers an MCP server's tool definitions and fetches one with
+	// a call to ToolSearch before the agent can use it, so the first call of
+	// any task that touches a configured server is Claude Code paging in a
+	// schema, not the agent doing anything. Counted, it spent `max_step: 1`
+	// before the tool it loaded was called — T-12, 2026-11-28 — and made a
+	// budget's worth of real work depend on the CLI's context strategy rather
+	// than on the number the client chose. Reported, it would show a client a
+	// call it never asked for into a tool no harness was configured with. Its
+	// result is emitted like any other, and dropped by the service because no
+	// reported call matches it — which is what keeps this parser stateless.
+	// Captured: testdata/steps/claude-mcp.jsonl.
 	if ev.Type == "assistant" {
 		for _, block := range ev.Message.Content {
-			if block.Type == "tool_use" {
-				updates = append(updates, RunUpdate{Type: UpdateToolCall})
+			if block.Type != "tool_use" || block.Name == claudeToolSearch {
+				continue
 			}
+			args := "{}"
+			if len(block.Input) > 0 {
+				var compact bytes.Buffer
+				if json.Compact(&compact, block.Input) == nil {
+					args = compact.String()
+				}
+			}
+			updates = append(updates, RunUpdate{
+				Type: UpdateToolCall, ToolCallID: block.ID, ToolName: block.Name, ToolArguments: args,
+			})
+		}
+	}
+	if ev.Type == "user" {
+		for _, block := range ev.Message.Content {
+			if block.Type != "tool_result" || block.ToolUseID == "" {
+				continue
+			}
+			updates = append(updates, RunUpdate{
+				Type: UpdateToolResult, ToolCallID: block.ToolUseID,
+				ToolOutput: claudeToolOutput(block.Content),
+			})
 		}
 	}
 

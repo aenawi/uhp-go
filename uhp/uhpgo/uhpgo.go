@@ -1,8 +1,8 @@
 // Package uhpgo is what this server adds to UHP, kept apart from what UHP
 // says.
 //
-// Every object in uhp-2026-08-11.schema.json is additionalProperties: true, so
-// each addition below is legal on the wire. Legal is not the same as
+// Every named object in uhp-2026-10-19.schema.json permits additional
+// properties, so each addition below is legal on the wire. Legal is not the same as
 // normative. An extension declared beside a protocol field in
 // [github.com/aenawi/uhp-go/uhp] would be indistinguishable from protocol in
 // godoc — same package, same style of comment, no signal at all — and a client

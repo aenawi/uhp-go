@@ -113,6 +113,12 @@ that, and a flag the CLI accepts and ignores fails it:
 - `--mcp-config` reaches the server: the generated document's `Authorization` header
   arrives on every request, `tools/call` is served, and the model returns a secret only
   that server knows.
+- The configured servers are granted with `--allowedTools mcp__<server>__*`, one rule per
+  server and none for anything else. The probe always granted its server; `uhpd` did not until
+  2026-11-28, so in `-p` mode, on a host whose own settings did not allow a configured
+  server's tools, every call to one was refused — "Claude requested permissions to use … but
+  you haven't granted it yet" — with the server connected and its tools listed. A tool the
+  harness disables stays blocked, because Claude Code's deny rules win over its allow rules.
 - A server the generated document does *not* name is never contacted — but only because
   `--strict-mcp-config` is also sent, unconditionally, on every run. `--mcp-config` adds
   a configuration rather than replacing the set: without the second flag, Claude Code

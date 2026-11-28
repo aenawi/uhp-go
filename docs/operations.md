@@ -233,13 +233,13 @@ that window is still `completed`, on the same reading that leaves a deadline-rac
 **`max_step` is the other budget, and it is enforced too** — see
 [Step budgets](operations.md#step-budgets). The two are ranked here rather than left to chance: whichever
 fires first wins, a cancel outranks both, and the reason travels with the stop, so a step
-ceiling reports `reason: "max_step"` rather than telling a client to wait for a clock that
+ceiling reports `reason: "max_steps"` rather than telling a client to wait for a clock that
 had not run out.
 
 ### Step budgets
 
 `max_step` bounds how many tool calls an agent may make in one task. A task stopped by it is
-`incomplete` with `incomplete_details.reason` of `"max_step"` — never `failed`, which would
+`incomplete` with `incomplete_details.reason` of `"max_steps"` — never `failed`, which would
 say the work could not be done rather than that it was cut short.
 
 ```jsonc
@@ -248,9 +248,19 @@ say the work could not be done rather than that it was cut short.
 
 // the response, once the ceiling bites
 { "status": "incomplete",
-  "incomplete_details": { "reason": "max_step" },
+  "incomplete_details": { "reason": "max_steps" },
   "metadata": { "max_step": 20 } }
 ```
+
+A step is one tool call the agent makes — not a turn in which it only talks, and not Claude
+Code's `ToolSearch`, which loads a deferred MCP tool's definition before the agent can call it.
+On `claude-code` each step is also reported on the response, as a `function_call` item with a
+`function_call_output` for its result, so a client can see the calls its budget allowed.
+
+The reason is plural although the field is not. Lifecycle §3 named the reasons in
+2026-10-19 — `max_steps`, `timeout`, `input_required` — and this server, which had chosen
+`max_step` while the protocol named none, now uses the protocol's word. A client that
+matched the old string should match `max_steps`; ADR-0009 records the change.
 
 Three rules, and each is the wall clock's:
 
@@ -328,6 +338,38 @@ itself — and the refusal exists so that a base added later cannot quietly un-h
 field. The cases it reaches today are the two `max_step: 0` rows above. The
 reasoning is [ADR-0009](adr/0009-a-step-is-one-tool-call.md), and the rule it applies is
 ADR-0007's: a grant may be per-base, a bound may not.
+
+### When the server restarts mid-task
+
+A run lives in the process that started it, so a restart — a crash, a deploy, a signal —
+ends every task that was running. Before anything is served, `uhpd` finds the tasks the
+last process left `in_progress` and settles them as Lifecycle §3 (2026-10-19) says a turn
+the server cut short is reported: `failed`, with an error that says why.
+
+```jsonc
+{ "status": "failed",
+  "error": { "type": "harness_error", "code": "harness_error",
+             "message": "This task stopped before it finished because the server running it restarted. …",
+             "detail": { "reason": "interrupted", "workspace": "kept", "effects_may_repeat": true } } }
+```
+
+- `workspace` is `kept` when the session's working directory is still under
+  `UHP_WORKSPACE`, `lost` when it is gone, and absent without a workspace — there is then no
+  per-session directory to describe.
+- `effects_may_repeat` is always `true`. Nothing records whether a tool call was in flight
+  at the cut, so a tool with an outside effect may have run.
+- A task sent with `store: false` is deleted instead: its record existed only for the run,
+  and the one answer it was owed went with the process.
+
+The log says how many it settled, at `WARN`. To carry on, send a new task with
+`previous_response_id` set to the interrupted one; the session and its files are there.
+This server does not offer Tasks §3.3's `resume` item (`capabilities.resume` is false).
+
+**One `uhpd` per database.** The sweep treats every `in_progress` row as orphaned, which is
+right only when no other process is running tasks against the same store. That was already
+the assumption everywhere else — session_busy, idempotency keys, event replay and
+cancellation all live in one process's memory — and two processes sharing one SQLite file
+are not a supported deployment.
 
 ### One task per session
 

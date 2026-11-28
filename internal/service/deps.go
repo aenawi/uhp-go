@@ -85,6 +85,14 @@ type Store interface {
 	// ListSessionTasks returns a session's tasks in the order they ran.
 	ListSessionTasks(ctx context.Context, sessionID string) ([]*domain.Task, error)
 
+	// ListUnfinishedTasks returns every stored task whose status is still
+	// in_progress, in no particular order.
+	//
+	// A run lives in the process that started it, so once that process is
+	// gone a task it left in_progress is one nothing will ever finish. This is
+	// how the next process finds them: see TaskService.SettleInterrupted.
+	ListUnfinishedTasks(ctx context.Context) ([]*domain.Task, error)
+
 	// CreateShare records a session's read-only view (Sessions §5), or reports
 	// the one the session already has.
 	//

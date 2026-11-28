@@ -1274,7 +1274,7 @@ func TestClaudeDeliveryProbeRunsTheShippedFlags(t *testing.T) {
 		list string
 		want []string
 	}{
-		{"MCP_ARGV", h.MCPArgs("<config>")},
+		{"MCP_ARGV", h.MCPArgs("<config>", []string{"<server>"})},
 		{"DISALLOW_ARGV", h.DisallowArgs([]string{"<tools>"})},
 	} {
 		got := pythonStringList(t, string(src), tc.list)

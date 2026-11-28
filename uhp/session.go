@@ -25,6 +25,30 @@ type Session struct {
 	// CreatedAt and UpdatedAt are Unix seconds.
 	CreatedAt int64 `json:"created_at"`
 	UpdatedAt int64 `json:"updated_at"`
+
+	// Environment is the id of the environment this session's turns read, when
+	// one did (Environments §6).
+	Environment string `json:"environment,omitempty"`
+
+	// BranchedFrom names where a branched session started (Sessions §1.1 and
+	// §3); nil on a session that was not branched.
+	BranchedFrom *SessionBranch `json:"branched_from,omitempty"`
+}
+
+// SessionBranch is where a branched session started: the response it branched
+// from, that response's session, and the turn that response was.
+//
+// The schema describes it inline, inside Session.branched_from, and closes it:
+// unlike almost every other object in the protocol it permits no additional
+// properties. The name is this package's rather than the protocol's.
+type SessionBranch struct {
+	// ResponseID is the response the branch started from. Required.
+	ResponseID string `json:"response_id"`
+	// SessionID is that response's session. Required.
+	SessionID string `json:"session_id"`
+	// Turn is where that response stood in its session, counting from 1, when
+	// the server records it.
+	Turn int `json:"turn,omitempty"`
 }
 
 // SessionList is one page of GET /v1/sessions.
@@ -76,13 +100,15 @@ func (l SessionList) MarshalJSON() ([]byte, error) {
 //
 // # `tools` is not answered, and that is a decision
 //
-// This server counts a turn's tool calls and keeps none of them. A step is
-// counted so `max_step` can stop a run (ADR-0009) and is then discarded: no
-// name, no arguments, no result reaches a stored task. Answering `tools` would
-// mean retaining across five CLIs a record nothing here has ever kept, which is
-// a feature rather than a field. §3 makes it a SHOULD, so the honest answer is
-// to omit the key and say why here, rather than to answer an empty array that
-// would read as "this turn called no tools".
+// Since 2026-11-28 this server reports a turn's tool calls on the turn's own
+// response, as `function_call` and `function_call_output` items, on a base that
+// names them (claude-code; ADR-0009, amended). The turn item still omits
+// `tools`, for two reasons. Four of the five bases count their calls without
+// naming them, so the field would be full on one base and empty on the rest,
+// and an empty array reads as "this turn called no tools". And a turn is also
+// what a share publishes to anyone holding the link, where a tool's arguments
+// and output are the agent's working material rather than the conversation.
+// §3 makes it a SHOULD; read GET /v1/responses/{id} for the calls.
 //
 // # The three deprecated fields
 //
@@ -116,8 +142,17 @@ type TurnItem struct {
 	// API would leave a client to work out which of them is authoritative, and
 	// the ids here are enough to ask.
 	Files []File `json:"files"`
-	// CreatedAt is Unix seconds.
+	// CreatedAt is when the turn began, in Unix seconds.
 	CreatedAt int64 `json:"created_at"`
+	// CompletedAt is when the turn ended, in Unix seconds, and null while it
+	// is running or when the server does not know (Sessions §3, a SHOULD since
+	// 2026-10-19). Present as an explicit null rather than omitted, so a
+	// client can tell "not over" from "this server does not say".
+	CompletedAt *int64 `json:"completed_at"`
+	// Imported marks a turn the session was started with rather than one that
+	// ran: completed, no model, nothing spent (Tasks §2.1). Only a server that
+	// reports input_history imports turns; absent means the turn ran.
+	Imported bool `json:"imported,omitempty"`
 
 	// ResponseID is [TurnItem.ID] under this server's pre-#53 name.
 	//

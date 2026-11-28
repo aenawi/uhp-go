@@ -91,6 +91,16 @@ type sessionRecord struct {
 	UpdatedAt       int64  `json:"updated_at"`
 	NativeSessionID string `json:"native_session_id"`
 	LastResponseID  string `json:"last_response_id"`
+
+	// Environment and BranchedFrom are 2026-10-19's, and nothing in this
+	// server sets either: it reports the environments and session_branching
+	// capabilities false. They are stored anyway, because the coverage check
+	// is right that a record which drops a field of the type it stores is a
+	// bug waiting for the day something does set it. Absent from every row
+	// written before them, which decodes as the zero value: no environment,
+	// not a branch.
+	Environment  string             `json:"environment,omitempty"`
+	BranchedFrom *uhp.SessionBranch `json:"branched_from,omitempty"`
 }
 
 // Rows written before `object` was stored have none, so a decode falls back to
@@ -225,6 +235,8 @@ func encodeSession(s *domain.Session) (string, error) {
 		UpdatedAt:       s.UpdatedAt,
 		NativeSessionID: s.NativeSessionID,
 		LastResponseID:  s.LastResponseID,
+		Environment:     s.Environment,
+		BranchedFrom:    s.BranchedFrom,
 	})
 	if err != nil {
 		return "", fmt.Errorf("store: encode session %s: %w", s.ID, err)
@@ -246,6 +258,9 @@ func decodeSession(id, data string) (*domain.Session, error) {
 			Status:    rec.Status,
 			CreatedAt: rec.CreatedAt,
 			UpdatedAt: rec.UpdatedAt,
+
+			Environment:  rec.Environment,
+			BranchedFrom: rec.BranchedFrom,
 		},
 		NativeSessionID: rec.NativeSessionID,
 		LastResponseID:  rec.LastResponseID,

@@ -17,16 +17,19 @@ out why it failed. Then you add a second harness and write all of it again.
 
 `uhp-go` answers those questions once, behind a single HTTP surface, so you can swap or add
 harnesses without touching client code. It implements the
-[Unified Harness Protocol](https://unifiedharnessprotocol.org), an open specification modelled
-on the OpenAI Responses API.
+[Unified Harness Protocol](https://unifiedharnessprotocol.org) `2026-10-19`, and still serves
+the four versions before it — an open specification modelled on the OpenAI Responses API.
 
-**Conformance: `full` 64/64, zero skipped** — every check in the published suite, at the
-revision named in [docs/conformance.md](docs/conformance.md). Eight of those checks exist
-because this repository reported the gap: Sessions §5 was a `full` requirement the suite
-never touched, which made a green `full` run silent about the feature that defines the class.
-The suite is the authority and anyone can run it against this server; that page has the
-command, the reproduction steps, the run that failed before the last fix landed, and an
-honest list of what a green run still cannot see.
+**Conformance: `full` — 68/111 passed, 0 failed, 43 not claimed.** Measured against suite
+`2026.10.19.post11`: core 41/41, extended 9/9, and every full check a server without the
+optional capabilities is measured on, 18/18. The 43 test capabilities the specification makes
+optional at every class — plugins, environments, memories, branching and three more — which
+this server reports `false` and does not claim. [docs/conformance.md](docs/conformance.md) has
+the command, what each number covers, the run that failed before the last fix, and an honest
+list of what a green run still cannot see. Eight checks in the
+suite exist because this repository reported the gap: Sessions §5 was a `full` requirement
+the suite never touched, which made a green `full` run silent about the feature that defines
+the class.
 
 ## Try it
 

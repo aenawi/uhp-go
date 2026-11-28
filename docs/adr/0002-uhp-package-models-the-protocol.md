@@ -191,3 +191,20 @@ Both additions closed gaps this repository reported ([#66](https://github.com/ae
 is the part worth not mistaking for bad luck. The version grew because the copy was being
 read carefully. A package that had modelled this server instead would have had nothing to
 report.
+
+## Amendment, 2026-11-28: ninety-nine objects, `2026-10-19`
+
+The package now models `uhp-2026-10-19.schema.json`, vendored byte for byte at harnessrouter
+`22077576` (tag `v0.41.29`), and `uhp.Version` is `2026-10-19`. Upstream had published four
+versions past `2026-08-11`, each additive, and the schema went from twenty-five objects to
+ninety-nine. All ninety-nine have a type, including the sixty-four of the Plugins,
+Environments and Memories chapters, which this server does not implement — the rule above is
+about the protocol, and a client of another server is entitled to those types.
+
+One thing the schema now contains that Go's regexp cannot read: the plugin-name pattern opens
+with a negative lookahead, and the validator these tests use compiles every pattern when it
+compiles the schema. The vendored file is untouched; `internal/re2schema` swaps that one
+pattern for an RE2 equivalent in the copy the tests compile, and its own test holds the
+replacement to every string up to eight characters. A pattern with no recorded equivalent is an
+error, so the next one is noticed when the schema is refreshed. See ADR-0011 for the versions
+this server serves.

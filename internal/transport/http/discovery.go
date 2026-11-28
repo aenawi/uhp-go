@@ -1,21 +1,54 @@
 package http
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/aenawi/uhp-go/uhp"
 	"github.com/aenawi/uhp-go/uhp/uhpgo"
 )
 
-// UHPVersion is the protocol version this server implements.
+// UHPVersion is the protocol version this server implements, and the one it
+// serves a request that names none.
 //
 // Taken from the package whose types describe it, rather than spelled again
 // here: a server that served one version and published the shapes of another
 // would be wrong in a way no test in this package could see.
 const UHPVersion = uhp.Version
 
-// supportedVersions is every version this server can serve.
-var supportedVersions = []string{UHPVersion}
+// supportedVersions is every version this server can serve: all five published
+// versions, from one code path.
+//
+// That is honest only because each is additive to the one before and none of
+// the additions is something this server must do. Every new obligation of
+// 2026-09-12 through 2026-10-19 sits behind a capability this server reports
+// false — plugins, environments, memories, branching, questions, resume,
+// imported history, an idempotent harness create — except two rules of
+// 2026-10-19 itself: harness writes refuse what they cannot store (§5.1), which
+// is applied to requests on 2026-10-19 and not to earlier ones (see
+// harness_handlers.go), and harness retirement (§5.3), which only a server
+// reporting harness_retirement can reach. VERSIONING asks a server to keep the
+// previous version for six months after a new one; this keeps all of them,
+// because keeping them costs nothing.
+var supportedVersions = uhp.Versions()
+
+// versionKey carries the version a request is being served in, so a handler
+// whose rules differ between versions can tell which one it owes.
+type versionKey struct{}
+
+// servedVersion is the version withVersion negotiated for r.
+func servedVersion(r *http.Request) string {
+	if v, ok := r.Context().Value(versionKey{}).(string); ok {
+		return v
+	}
+	return UHPVersion
+}
+
+// servedAtLeast reports whether r is being served in version v or a later one.
+// Versions are dates in YYYY-MM-DD form, so they order as strings do.
+func servedAtLeast(r *http.Request, v string) bool {
+	return servedVersion(r) >= v
+}
 
 // conformanceClass is what this server claims, read off the document it claims
 // it in.
@@ -36,12 +69,17 @@ var supportedVersions = []string{UHPVersion}
 // the one real decision in this function, so it is written down rather than
 // left to be inferred: the specification's Sessions §5 is what makes sharing a
 // `full` feature, while the suite's list at revision
-// 08d61ea145d6b78c433f6910547c1e7ee293c948 stops at harness_management — still,
-// three suite revisions after that sentence was first written (#107). The
+// 22077576ad40abc824c3350af5340d100380d506 (suite 2026.10.19.post11) still stops
+// at harness_management — unchanged since that sentence was first written (#107),
+// across four protocol versions. The
 // stricter reading cannot be wrong — a server that satisfies it satisfies the
 // suite's too — and the looser one would let a deployment with sharing switched
 // off claim the class the specification reserves for one that has it. The next
 // person will assume the other; this is the answer.
+//
+// None of the capabilities 2026-09-12 through 2026-10-19 added moves the class.
+// Each is optional at every class, so a `full` server may report all of them
+// false — which this one does.
 //
 // There is no class below `core`, so it is the floor rather than a fourth
 // branch. If any of its three requirements ever becomes conditional, this
@@ -94,6 +132,24 @@ func capabilities(files, harnessManagement, sessionSharing bool) uhp.Capabilitie
 		// forgets every key — and every task, in the default store, so a key
 		// that survived would point at a response that did not.
 		Idempotency: true,
+
+		// What 2026-09-12 through 2026-10-19 added, none of it implemented
+		// here. Written out although false is the zero value, because Lifecycle
+		// §2 makes reporting false a requirement rather than a default, and a
+		// line per capability is where the next person looks for which ones
+		// this server declines. Each is optional at every class.
+		//
+		// HarnessRetirement false is the rule this server follows rather than
+		// a feature it lacks: a deleted harness's sessions are kept (§5.3).
+		HarnessRetirement:  false,
+		InputHistory:       false,
+		InputRequests:      false,
+		Resume:             false,
+		SessionBranching:   false,
+		HarnessIdempotency: false,
+		Plugins:            false,
+		Environments:       false,
+		Memories:           false,
 	}
 }
 
@@ -142,7 +198,7 @@ func withVersion(next http.HandlerFunc) http.HandlerFunc {
 			served = requested
 		}
 		w.Header().Set("UHP-Version", served)
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), versionKey{}, served)))
 	}
 }
 
@@ -241,7 +297,11 @@ func (s *Server) handleHarnessModels(w http.ResponseWriter, r *http.Request) {
 		// This server does not substitute: an unavailable model is refused
 		// with model_unavailable rather than quietly replaced, so the only
 		// model it would ever fall back to is the default it already named.
-		Fallback: h.DefaultModel,
+		//
+		// Deprecated since 2026-10-19 for exactly that reason — it only ever
+		// repeats `default` — and still sent, because Harnesses §3 says
+		// servers keep sending it until the version that removes it.
+		Fallback: h.DefaultModel, //nolint:staticcheck // deliberate: see above
 		Models:   s.modelsFor(r, h),
 	})
 }

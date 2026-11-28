@@ -9,8 +9,8 @@ package uhp
 // client has never seen and no type at all leaves a client that followed the
 // specification with nothing to read.
 const (
-	// ErrorTypeInvalidRequest: 400, 404, 409, 413, 422. The request was wrong;
-	// retrying it unchanged will fail the same way.
+	// ErrorTypeInvalidRequest: 400, 404, 409, 410, 412, 413, 422. The request
+	// was wrong; retrying it unchanged will fail the same way.
 	ErrorTypeInvalidRequest = "invalid_request_error"
 	// ErrorTypeAuthentication: 401. The credential is missing, malformed or
 	// unknown.
@@ -48,7 +48,13 @@ const (
 // switch on the codes it cares about and fall back to [Error].Type for the rest,
 // rather than assuming the whole set is live — writing an arm per constant
 // produces code that mostly never runs. The server in this repository is
-// narrower than this list in seven places, and docs/conformance.md says which.
+// narrower than this list, most of all in the codes of the optional
+// capabilities it reports false, and docs/conformance.md says where.
+//
+// The list follows the prose of Errors §3 rather than the schema's examples,
+// because the two differ: the schema's `Error.code` examples omit the eight
+// Memories codes and `header_not_allowed`, which the chapter defines. Errors §3
+// is the authority on which codes exist; the examples are a sample of them.
 const (
 	CodeUnsupportedProtocolVersion = "unsupported_protocol_version"
 	CodeInvalidInput               = "invalid_input"
@@ -62,7 +68,69 @@ const (
 	CodeFileTooLarge               = "file_too_large"
 	CodeModelUnavailable           = "model_unavailable"
 	CodeUnsupportedBase            = "unsupported_base"
-	CodeMissingCredential          = "missing_credential"
+
+	// CodeModelNotAvailable refuses a harness create or update whose
+	// default_model its base does not run (Harnesses §5.1), at 422. It is not
+	// CodeModelUnavailable: that one refuses a task, when it is sent; this one
+	// refuses the harness, before any task exists. The first tells a client to
+	// send the task with another model, this one to fix the harness.
+	CodeModelNotAvailable = "model_not_available"
+
+	// CodeIdempotencyKeyReused: an Idempotency-Key came back on a harness
+	// create with a different request than the one it was first sent with
+	// (Harnesses §5.1, capability harness_idempotency). 409.
+	CodeIdempotencyKeyReused = "idempotency_key_reused"
+	// CodePreconditionFailed: an update's If-Match names no current version of
+	// the harness (Harnesses §5.2). Nothing was written. 412.
+	CodePreconditionFailed = "precondition_failed"
+	// CodeHarnessBusy: a harness that retires its sessions with it has a task
+	// in progress (Harnesses §5.3). 409.
+	CodeHarnessBusy = "harness_busy"
+	// CodeHeaderNotAllowed: a harness declares, or references as
+	// `$headers.<name>`, a header that cannot be passed to its tools. 400 or
+	// 422. Errors §3 defines it; no other chapter of 2026-10-19 says more.
+	CodeHeaderNotAllowed = "header_not_allowed"
+
+	// Questions for the person (Tasks §3.2, capability input_requests).
+	CodeInputNotPending      = "input_not_pending"      // 409
+	CodeInputRequestExpired  = "input_request_expired"  // 410
+	CodeInputResponseInvalid = "input_response_invalid" // 422
+
+	// CodeResumeNotPending: a resume names a response that is not
+	// interrupted, or one a later task already resumed or passed over (Tasks
+	// §3.3, capability resume). 409.
+	CodeResumeNotPending = "resume_not_pending"
+
+	// CodeBranchUnavailable: the response named for a branch cannot be one
+	// (Sessions §1.1, capability session_branching). 409.
+	CodeBranchUnavailable = "branch_unavailable"
+
+	// Plugins (capability plugins).
+	CodePluginNotFound          = "plugin_not_found"          // 404
+	CodePluginConflict          = "plugin_conflict"           // 409
+	CodePluginInvalid           = "plugin_invalid"            // 422
+	CodeUnsupportedPluginSchema = "unsupported_plugin_schema" // 422
+	CodeUnsupportedTransport    = "unsupported_transport"     // 422
+
+	// Environments (capability environments).
+	CodeEnvironmentNotFound    = "environment_not_found"   // 404
+	CodeEnvironmentNotReady    = "environment_not_ready"   // 409
+	CodeEnvironmentBusy        = "environment_busy"        // 409
+	CodeEnvironmentExists      = "environment_exists"      // 409
+	CodeEnvironmentInvalid     = "environment_invalid"     // 422
+	CodeEnvironmentUnavailable = "environment_unavailable" // 502
+
+	// Memories (capability memories).
+	CodeMemoryNotFound       = "memory_not_found"        // 404
+	CodeMemoryForbidden      = "memory_forbidden"        // 403
+	CodeMemoryRecordNotFound = "memory_record_not_found" // 404
+	CodeMemoriesNotAttached  = "memories_not_attached"   // 404
+	CodeMemoryInvalid        = "memory_invalid"          // 422
+	CodeMemoryUnsupported    = "memory_unsupported"      // 422
+	CodeMemoryBusy           = "memory_busy"             // 409
+	CodeMemoryUnavailable    = "memory_unavailable"      // 502 or 503
+
+	CodeMissingCredential = "missing_credential"
 	// #nosec G101 -- an error code, not a credential. The vocabulary has to
 	// name the condition, and "invalid_credential" is the name Errors §3 gives
 	// it.
@@ -128,6 +196,57 @@ func (e *Error) Error() string {
 		return e.Message
 	}
 	return e.Code + ": " + e.Message
+}
+
+// InterruptedDetail is [Error].Detail on a failed response the server itself
+// cut short — a restart, or a shutdown that drained its running turns
+// (Lifecycle §3, Tasks §3.3).
+//
+// Such a response is reported StatusFailed with Detail.reason "interrupted",
+// and is told apart from a harness that failed by that reason alone: the work
+// did not go wrong, it was stopped by something that had nothing to do with
+// it. A later version moves an interrupted turn to StatusIncomplete, and these
+// fields to [Response].IncompleteDetails; in 2026-10-19 they are here.
+//
+// [Error].Detail is a map because each code may specify its own; [Map] renders
+// this one into it.
+type InterruptedDetail struct {
+	// Reason is always [ReasonInterrupted]. Required.
+	Reason string `json:"reason"`
+	// Workspace says what the interruption left of the working directory: one
+	// of [WorkspaceKept], [WorkspaceCheckpoint] or [WorkspaceLost].
+	Workspace string `json:"workspace,omitempty"`
+	// EffectsMayRepeat is true when the step running at the cut may run again,
+	// because nothing can tell whether a tool's outside effect happened. A
+	// server MUST send true unless it knows no step was in flight.
+	EffectsMayRepeat *bool `json:"effects_may_repeat,omitempty"`
+}
+
+// ReasonInterrupted is [InterruptedDetail].Reason, and the reason a client
+// reads off a failed response to learn that the server, not the work, ended it.
+const ReasonInterrupted = "interrupted"
+
+// The values of [InterruptedDetail].Workspace.
+const (
+	// WorkspaceKept: the working directory is as the turn left it.
+	WorkspaceKept = "kept"
+	// WorkspaceCheckpoint: it is as of the last saved tool step.
+	WorkspaceCheckpoint = "checkpoint"
+	// WorkspaceLost: nothing of it survived. The turn is still resumable, from
+	// the conversation alone.
+	WorkspaceLost = "lost"
+)
+
+// Map renders d for [Error].Detail.
+func (d InterruptedDetail) Map() map[string]any {
+	out := map[string]any{"reason": d.Reason}
+	if d.Workspace != "" {
+		out["workspace"] = d.Workspace
+	}
+	if d.EffectsMayRepeat != nil {
+		out["effects_may_repeat"] = *d.EffectsMayRepeat
+	}
+	return out
 }
 
 // ErrorEnvelope is the body UHP requires on every non-2xx response (Errors §1).

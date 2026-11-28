@@ -224,6 +224,20 @@ func readPart(p inputItem, param string, out *parsedInput) error {
 		}
 		return badInput(param, "an input item has no 'type'")
 
+	// The two items 2026-10-19 added are refused like any other type this
+	// server does not read, with the reason named, because each is for a
+	// capability this server reports false. Tasks §3.3 asks exactly this of a
+	// server without `resume` (a SHOULD): refuse the item rather than read it
+	// as an empty or an ordinary task. §3.2 says nothing of `input_response`
+	// on a server without `input_requests`, but no task here ever ends on a
+	// question, so an answer has nothing to answer.
+	case "resume":
+		return badInput(param, "input item type \"resume\" continues a turn the server cut short, "+
+			"and this server reports the resume capability false (Tasks §3.3)")
+	case "input_response":
+		return badInput(param, "input item type \"input_response\" answers a question a task ended on, "+
+			"and this server reports input_requests false, so no task here asks one (Tasks §3.2)")
+
 	default:
 		return badInput(param, "input item type %q is not supported", p.Type)
 	}

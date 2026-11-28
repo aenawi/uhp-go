@@ -5,6 +5,7 @@ bin/
 # Output of `make conformance-gate`. Evidence of one run on one machine, not a
 # record: docs/conformance.md is where a score is written down.
 conformance-report.json
+conformance-discovery.json
 
 # Output of `make capture-claude`. Same reason: the lines worth keeping are the
 # ones lifted into the fixtures in cli_test.go, not the whole run.
