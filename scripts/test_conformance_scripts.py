@@ -44,6 +44,23 @@ suite_revision = load("suite-revision")
 check_suite_drift = load("check-suite-drift")
 
 
+def setUpModule():
+    """No test in this file sees git's own environment variables.
+
+    Git exports GIT_DIR to a hook it runs from a linked worktree, as an absolute
+    path, and the pre-push hook runs this file. Inherited, that GIT_DIR outranks
+    every `git -C <dir>` below, both the ones in SuiteRevision's fixture and the
+    ones in the script under test, and sends them to the repository the hook
+    ran in instead (#145). Taking out every GIT_ variable for the module's run
+    is what keeps these tests inside their temporary directories, wherever they
+    were started from.
+    """
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    environment = unittest.mock.patch.dict(os.environ, clean, clear=True)
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
+
+
 def run(module, argv: list[str], **kwargs) -> tuple[int, str, str]:
     """Call a script's main() and capture what a shell would have seen."""
     out, err = io.StringIO(), io.StringIO()
@@ -367,6 +384,45 @@ class SuiteRevision(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(out, "")
         self.assertIn("bad index", err)
+
+
+class GitEnvironment(unittest.TestCase):
+    def test_a_hook_in_a_linked_worktree_leaves_the_repository_alone(self):
+        """Git exports an absolute GIT_DIR to a hook it runs from a linked
+        worktree, and the pre-push hook runs this file. Inherited, that GIT_DIR
+        outranked every `git -C <tmpdir>` in SuiteRevision: `init` marked the
+        real repository bare, `config` gave it the fixture's identity, and a
+        `suite` commit landed on the worktree's branch (#145). So SuiteRevision
+        runs here in a child process, handed a GIT_DIR into a decoy shaped like
+        that worktree's, and the decoy has to come out exactly as it went in.
+
+        Its own class, because SuiteRevision is what the child runs."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        decoy, worktree = Path(tmp.name) / "decoy", Path(tmp.name) / "wt"
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null",
+               "GIT_CONFIG_SYSTEM": "/dev/null"}
+        for cmd in (["init", "-q", "-b", "main", str(decoy)],
+                    ["-C", str(decoy), "-c", "user.name=D", "-c", "user.email=d@example.com",
+                     "commit", "-q", "--allow-empty", "-m", "decoy"],
+                    ["-C", str(decoy), "worktree", "add", "-q", "-b", "side", str(worktree)]):
+            subprocess.run(["git"] + cmd, check=True, env=env)
+
+        def side() -> str:
+            return subprocess.run(["git", "-C", str(decoy), "rev-parse", "side"],
+                                  capture_output=True, text=True, check=True, env=env).stdout
+
+        config = decoy / ".git" / "config"
+        config_before, side_before = config.read_bytes(), side()
+
+        child = subprocess.run(
+            [sys.executable, "-m", "unittest", "test_conformance_scripts.SuiteRevision"],
+            cwd=SCRIPTS, capture_output=True, text=True,
+            env={**os.environ, "GIT_DIR": str(decoy / ".git" / "worktrees" / worktree.name)})
+
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(config.read_bytes(), config_before)
+        self.assertEqual(side(), side_before)
 
 
 # --------------------------------------------------------------------------
