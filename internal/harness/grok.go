@@ -313,7 +313,7 @@ func parseGrokLine(line string) []RunUpdate {
 		case ev.Subtype == grokMaxTurnsSubtype:
 			updates = append(updates, RunUpdate{
 				Type:   UpdateIncomplete,
-				Reason: ReasonMaxStep,
+				Reason: ReasonMaxSteps,
 			})
 
 		// Read after the usage, so a failed run still reports what it spent.

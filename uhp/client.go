@@ -19,14 +19,16 @@ import (
 // Client speaks UHP to a server.
 //
 // It is the protocol's client, not this repository's: every method maps to an
-// endpoint in uhp-2026-08-11.openapi.yaml, nothing here knows anything about
+// endpoint in uhp-2026-10-19.openapi.yaml, nothing here knows anything about
 // uhp-go, and the only dependency is the standard library. What it adds over
 // hand-rolling net/http is the handful of rules a correct client has to follow
 // and that are easy to get wrong or skip:
 //
 //   - the error envelope is decoded, so a failure comes back as an [*Error]
 //     with a code you can switch on rather than a status and a blob;
-//   - UHP-Version is sent and the server's answer is checked against it;
+//   - UHP-Version is sent and the server's answer is checked against it, and a
+//     server that cannot serve [Version] is asked once more for the newest
+//     version it lists that these types decode;
 //   - Idempotency-Key is required on retries of a task, and [Client.Do] will
 //     not retry one without it;
 //   - retries follow Errors §4 — which classes are worth retrying, and
@@ -149,8 +151,8 @@ func (c *Client) GetHarness(ctx context.Context, id string) (*Harness, error) {
 //
 // # Why this is in the protocol's client
 //
-// Because the extensibility is the protocol's. Every object in
-// uhp-2026-08-11.schema.json is `additionalProperties: true`, so a server MAY
+// Because the extensibility is the protocol's. Every named object in
+// uhp-2026-10-19.schema.json permits additional properties, so a server MAY
 // send fields UHP does not define, and a client that wants them needs somewhere
 // to put them. This method knows nothing about which fields those are or which
 // server sends them: it names the endpoint, and the caller names the shape.
@@ -730,6 +732,7 @@ func (c *Client) do(r *http.Request, body []byte, retryable bool) (*http.Respons
 	}
 
 	var lastErr error
+	negotiated := false
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			// Rewound rather than reused: a *http.Request's Body is consumed by
@@ -769,6 +772,18 @@ func (c *Client) do(r *http.Request, body []byte, retryable bool) (*http.Respons
 		apiErr := decodeError(resp)
 		drainClose(resp.Body)
 		lastErr = apiErr
+		if !negotiated {
+			if older, ok := c.olderVersion(r, resp.StatusCode, apiErr); ok && rewind(r, body) {
+				// Not a retry of a failure, so it spends no attempt: the server
+				// refused the version before reading anything else, and said
+				// which ones it serves. Once per request, so two servers that
+				// each list only versions the other refuses cannot loop.
+				negotiated = true
+				r.Header.Set("UHP-Version", older)
+				attempt--
+				continue
+			}
+		}
 		if attempt >= attempts || !retryableStatus(resp.StatusCode, apiErr) {
 			return nil, lastErr
 		}
@@ -781,16 +796,79 @@ func (c *Client) do(r *http.Request, body []byte, retryable bool) (*http.Respons
 // checkVersion enforces Lifecycle §1's "MUST NOT silently serve a different
 // version".
 //
+// It compares with the version this request asked for, which is not always
+// [Client.Version]: see olderVersion.
+//
 // A server that sends no header at all is left alone rather than refused. The
 // header is a MUST on the server, but a proxy that strips unknown headers is a
 // real deployment and failing every request over one would be worse than
 // proceeding — the shapes are checked by decoding either way.
 func (c *Client) checkVersion(resp *http.Response) error {
 	served := resp.Header.Get("UHP-Version")
-	if served == "" || served == c.version() {
+	asked := c.version()
+	if resp.Request != nil {
+		if v := resp.Request.Header.Get("UHP-Version"); v != "" {
+			asked = v
+		}
+	}
+	if served == "" || served == asked {
 		return nil
 	}
-	return &VersionMismatchError{Requested: c.version(), Served: served}
+	return &VersionMismatchError{Requested: asked, Served: served}
+}
+
+// olderVersion picks the version to ask for again after a server refused this
+// one with unsupported_protocol_version: the newest version in the refusal's
+// detail.supported that these types can also decode, per [Versions].
+//
+// This is what keeps a client built against 2026-10-19 working against a
+// server that has not heard of it. Lifecycle §1 has the server refuse a version
+// it cannot serve and list the ones it can, rather than answer in one of them,
+// so the client is the side that picks — and since each version is additive to
+// the one before, a 2026-08-11 document is one these shapes read.
+//
+// Only when the caller left [Client.Version] unset. A caller that named a
+// version asked for exactly that one, and is told the server cannot serve it.
+func (c *Client) olderVersion(r *http.Request, status int, apiErr *Error) (string, bool) {
+	if c.Version != "" || status != http.StatusBadRequest || apiErr == nil ||
+		apiErr.Code != CodeUnsupportedProtocolVersion {
+		return "", false
+	}
+	listed, _ := apiErr.Detail["supported"].([]any)
+	served := make(map[string]bool, len(listed))
+	for _, v := range listed {
+		if s, ok := v.(string); ok {
+			served[s] = true
+		}
+	}
+	asked := r.Header.Get("UHP-Version")
+	for _, v := range Versions() {
+		if served[v] && v != asked {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// rewind makes r's body readable again for a second send: from the bytes the
+// caller kept, or from GetBody, which net/http sets for the in-memory readers
+// every method here builds its body from. A request whose body cannot be
+// replayed is not sent twice.
+func rewind(r *http.Request, body []byte) bool {
+	switch {
+	case body != nil:
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+	case r.GetBody != nil:
+		b, err := r.GetBody()
+		if err != nil {
+			return false
+		}
+		r.Body = b
+	case r.Body != nil && r.Body != http.NoBody:
+		return false
+	}
+	return true
 }
 
 // backoff is exponential from RetryBase, or the server's own Retry-After when

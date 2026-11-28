@@ -1,6 +1,6 @@
 package uhp
 
-// Discovery is what GET /v1 answers: which protocol this is, which versions it
+// Discovery is what GET /v1/uhp answers: which protocol this is, which versions it
 // serves, what it claims to conform to, and what it can actually do.
 //
 // It is the one document a client reads before it commits to anything, which is
@@ -24,6 +24,12 @@ type Discovery struct {
 	ConformanceClass string `json:"conformance_class"`
 
 	Capabilities Capabilities `json:"capabilities"`
+
+	// PluginSchemas lists the Agent Plugins manifest schemas the server
+	// installs, by URL (Plugins §7). Required when Capabilities.Plugins is
+	// true, and absent otherwise: a list of schemas a server cannot install
+	// would be a claim with nothing behind it.
+	PluginSchemas []string `json:"plugin_schemas,omitempty"`
 
 	// Implementation names the software, not the protocol. It is optional and
 	// carries nothing a client should branch on — a client that special-cases
@@ -69,8 +75,36 @@ type Capabilities struct {
 	SessionListing bool `json:"session_listing"`
 	// HarnessManagement is creating and changing harnesses over the API.
 	HarnessManagement bool `json:"harness_management"`
+	// HarnessRetirement says deleting a harness may retire its sessions with
+	// it, under a restore window the delete response states (Harnesses §5.3).
+	// False means the sessions and responses that used a deleted harness are
+	// kept, which is what a client may assume of a server that says nothing.
+	HarnessRetirement bool `json:"harness_retirement"`
+	// InputHistory is reading the user and assistant messages before the last
+	// user message, on a request without previous_response_id, as the
+	// conversation so far (Tasks §2.1).
+	InputHistory bool `json:"input_history"`
+	// InputRequests is a task ending on a question for the person, answered by
+	// an input_response item on the next task (Tasks §3.2).
+	InputRequests bool `json:"input_requests"`
+	// Resume is continuing an interrupted turn with a resume item (Tasks §3.3).
+	Resume bool `json:"resume"`
 	// SessionSharing is exposing a session to another caller.
 	SessionSharing bool `json:"session_sharing"`
+	// SessionBranching is branch: true beside previous_response_id, starting a
+	// new session from that response (Sessions §1.1).
+	SessionBranching bool `json:"session_branching"`
 	// Idempotency is honouring the Idempotency-Key header.
 	Idempotency bool `json:"idempotency"`
+	// HarnessIdempotency is honouring an Idempotency-Key on a harness create
+	// (Harnesses §5.1). It is separate from Idempotency, which is the task's.
+	HarnessIdempotency bool `json:"harness_idempotency"`
+	// Plugins is installing Agent Plugins packages into a harness (Plugins).
+	Plugins bool `json:"plugins"`
+	// Environments is the Environments sub-protocol: a project's files and
+	// dependencies, built once and mounted read-only (Environments).
+	Environments bool `json:"environments"`
+	// Memories is the Memories sub-protocol: memory that outlasts a session
+	// (Memories).
+	Memories bool `json:"memories"`
 }

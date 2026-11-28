@@ -8,9 +8,9 @@ Every endpoint this server answers, which request fields it reads, and how a cli
 |---|---|
 | `GET /v1/uhp` | Capability discovery. Unauthenticated by design |
 | `GET /v1/harnesses` | List configured harnesses |
-| `POST /v1/harnesses` | Create a harness — `422 unsupported_base` if the base cannot be run |
+| `POST /v1/harnesses` | Create a harness — `422 unsupported_base` if the base cannot be run; see [Harness writes](#harness-writes) for what else is refused |
 | `GET /v1/harnesses/{id}` | One harness |
-| `PUT /v1/harnesses/{id}` | Replace a harness's mutable configuration; `id`, `base` and `createdAt` are immutable |
+| `PUT /v1/harnesses/{id}` | Replace a harness's mutable configuration; `id`, `base` and `createdAt` are immutable. A harness read and sent back saves |
 | `PATCH /v1/harnesses/{id}` | Merge into it, leaving unsent fields alone. An extension; §5.2 defines only the PUT |
 | `DELETE /v1/harnesses/{id}` | Delete a harness; its sessions and responses are kept |
 | `GET /v1/harnesses/{id}/skills/{skill_id}/files` | A skill's complete folder, nested and binary members included |
@@ -42,14 +42,53 @@ Every endpoint this server answers, which request fields it reads, and how a cli
 | `GET /v1/containers/{cid}/files/{fid}/pdf` | Rendered preview — always `501 preview_unavailable` |
 | `GET /healthz` | Liveness probe |
 
-Every capability is now implemented ([#57](https://github.com/aenawi/uhp-go/issues/57) was
-the last one absent). Three of them are computed from configuration rather than asserted, so
+Every capability of `2026-08-11` is implemented ([#57](https://github.com/aenawi/uhp-go/issues/57)
+was the last one absent). The nine that `2026-09-12` through `2026-10-19` added are not —
+`plugins`, `environments`, `memories`, `session_branching`, `input_requests`, `resume`,
+`input_history`, `harness_idempotency`, and `harness_retirement`, which is `false` because a
+deleted harness's sessions are kept — and discovery reports each of them `false` rather than
+leaving it out. Each is optional at every class; see
+[ADR-0011](adr/0011-every-published-version-from-one-code-path.md). Three of the implemented
+ones are computed from configuration rather than asserted, so
 what discovery reports depends on how the server was started: `files_input` and
 `files_output` are `true` only when `UHP_WORKSPACE` is set, because both need a per-session
 working directory, and `session_sharing` is `true` only when `UHP_SESSION_SHARING` is,
 because it is the one capability that makes this server answer a request carrying no
 credential. See [Files](files.md), [Harness management](harnesses.md) and
 [Session sharing](session-sharing.md).
+
+## Versions
+
+`GET /v1/uhp` lists every published version — `2026-10-19`, `2026-10-04`, `2026-09-28`,
+`2026-09-12` and `2026-08-11` — and a request is answered in the one its `UHP-Version` header
+names, or in `2026-10-19` when it names none. Every response says which in its own
+`UHP-Version` header; a version this server does not know is `400
+unsupported_protocol_version` with `detail.supported`. All five come from one code path,
+because each is additive to the one before. The two rules `2026-10-19` tightened — the harness
+writes below — apply to requests in `2026-10-19` and not to earlier ones.
+
+## Harness writes
+
+A create, a replace and a patch take the `HarnessCreate` names (`default_model`,
+`system_prompt`, `mcp_servers`, `disabled_tools`, `max_step`, `timeout_seconds`) and also the
+camelCase names the harness comes back with (`defaultModel`, `systemPrompt`, …); when a body
+carries both spellings of one field, the snake_case one wins. What a harness comes back with
+and a write cannot change — `id`, `object`, `createdAt`, `baseLabel`, and this server's
+`models`, `capabilities` and `status` — is accepted and ignored. So a harness read with `GET`
+and sent back with `PUT` saves, as Harnesses §5.1 requires; before, it answered `200` and
+quietly reset every field whose name differs between the two shapes.
+
+On `2026-10-19`, two more things are refused with `422` and nothing is written:
+
+| Sent | Answer |
+|---|---|
+| a field the harness object does not have | `invalid_input`, `param` naming it, the message naming the nearest field (`'system_promt' (did you mean 'system_prompt'?)`). The value is never repeated |
+| a `default_model` its base does not run | `model_not_available`, `param: "default_model"`, `detail.offered` listing what the base does run. An update that leaves the model as it was is not checked again, so a harness on a model its base has since dropped can still be renamed |
+| a non-empty `plugins` or `environment` | `invalid_input`: fields the object has and this server cannot keep, because it reports `plugins` and `environments` false. Empty is accepted |
+
+A request that names an earlier version gets that version's answers: an unknown field is
+ignored, and a default model the base does not run is `422 model_unavailable`, the code that
+version has for it.
 
 Harness ids are `chrn_`-prefixed. The ones this server is started with derive theirs
 deterministically from the base name, so they survive a restart; a harness created over
@@ -80,9 +119,10 @@ model leaves it untouched: `model` comes back as you spelled it, and
 
 ### Which request fields are read
 
-The schema's `CreateResponseRequest` has thirteen properties. This server reads nine and
-drops four, which is what Tasks §1.1 asks of it: every field but `input` is optional, and a
-server MUST ignore one it does not implement rather than reject it.
+The schema's `CreateResponseRequest` has fourteen properties since `2026-10-19` added
+`branch`. This server reads ten and drops four, which is what Tasks §1.1 asks of it: every
+field but `input` is optional, and a server MUST ignore one it does not implement rather than
+reject it.
 
 | Field | What it does here |
 |---|---|
@@ -97,13 +137,18 @@ server MUST ignore one it does not implement rather than reject it.
 | `max_step` | Narrows the step budget, never widens it — see [Step budgets](operations.md#step-budgets) |
 | `background` | `true` answers the POST as soon as the task is accepted, instead of holding it open |
 | `max_output_tokens`, `tools`, `include` | Accepted and **declined** — this server will not implement them, and each is named in `metadata.ignored_fields`. See [ADR-0007](adr/0007-a-declined-field-is-not-a-pending-one.md) |
+| `branch` | Accepted and **pending**: it asks for `session_branching`, which this server reports `false` and has not decided against. Sessions §1.1 lets such a server continue the original session, which it does, and `branch: true` is named in `metadata.ignored_fields` so the client is told. `false` and `null` ask for nothing and are not named |
 
-The last row is the one worth reading twice. A *declined* field is a decision that will not
-be revisited without a reason, not work somebody has yet to do — and every field still
-dropped is now one of those. `max_step` was the only exception, and it left the list by being
-implemented ([ADR-0009](adr/0009-a-step-is-one-tool-call.md)); `background` did the same
-before it (ADR-0005). Both looked identical to a caller either way, which is why the
-distinction lives in the code and in ADR-0007 rather than on the wire.
+Two input items of `2026-10-19` are refused `400 invalid_input`, naming the capability each
+needs: `resume`, which Tasks §3.3 asks a server without `resume` to refuse rather than read
+as an ordinary task, and `input_response`, which answers a question no task here ever asks.
+
+The declined row is the one worth reading twice. A *declined* field is a decision that will
+not be revisited without a reason, not work somebody has yet to do. `max_step` left the list
+by being implemented ([ADR-0009](adr/0009-a-step-is-one-tool-call.md)); `background` did the
+same before it (ADR-0005); `branch` is the one *pending* entry, and leaves the same way if
+branching is built. All of them look identical to a caller, which is why the distinction
+lives in the code and in ADR-0007 rather than on the wire.
 
 Dropping a field at all is specified behaviour;
 dropping it silently was not, and a caller that set `max_output_tokens` to cap its spend got
@@ -200,12 +245,30 @@ same objects to whoever holds the link — answers items shaped by Sessions §3:
 | `assistant` | the text the agent answered with |
 | `files` | what the turn wrote, as the schema's six-property file object. Always an array, empty when the turn wrote nothing |
 | `model` | what served the turn. An extension, kept because a session may span models |
-| `created_at` | Unix seconds |
+| `created_at` | when the turn began, Unix seconds |
+| `completed_at` | when it ended, Unix seconds; `null` while it runs. A SHOULD since `2026-10-19` |
 
-`tools` is not answered. §3 asks for it as a SHOULD, and this server counts a turn's tool
-calls so `max_step` can stop a run (ADR-0009) and then discards them — no name, no
-arguments, no result reaches a stored task. Answering an empty array would say the turn
-called no tools, which is a different and usually false claim.
+`tools` is not answered. §3 asks for it as a SHOULD. On `claude-code` a turn's tool calls are
+on its response instead — see [Tool calls](#tool-calls) — and the other four bases count calls
+without naming them, so the field would be full on one base and an empty array, which says
+"called no tools", on the rest. A turn is also what a share publishes, and a tool's arguments
+and output are the agent's working material rather than the conversation.
+
+### Tool calls
+
+On `claude-code` a task's response carries each tool call the agent made as a
+`function_call` item — `call_id`, `name`, `arguments` as a JSON string — and its result as a
+`function_call_output` with the same `call_id` (Tasks §3.1). A stream carries both as output
+items, the call's arguments in one `response.function_call_arguments.done` (Streaming §2.5).
+The answer text stays one `message` item, which may finish after the calls it mentions:
+Streaming §3 lets items complete out of order. Claude Code's `ToolSearch`, which only loads
+a deferred tool's definition, is neither reported nor counted. The other four bases count
+their calls for `max_step` and report none of them yet.
+
+A harness's MCP servers are granted on `claude-code`: their tools are allowed for the run
+(`--allowedTools mcp__<server>__*`) and nothing else is, because in `-p` mode Claude Code
+refuses a tool nobody granted. Before this, a configured server connected and then had every
+call refused on a host whose own settings did not already allow it.
 
 `files` carries `id`, `container_id`, `filename`, `bytes` and `created_at` but not the
 `download_url` and `mime_type` that `GET /v1/sessions/{id}/files` adds. The ids are enough

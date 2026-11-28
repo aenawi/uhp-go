@@ -47,6 +47,14 @@ type RunRequest struct {
 	// happened.
 	McpConfigPath string
 
+	// McpServers names the servers in McpConfigPath, as they are written
+	// there. A runtime that asks permission before an MCP tool runs is granted
+	// these servers' tools and no others: configuring a server on a harness is
+	// the operator's decision to let the agent use it, and a server connected
+	// for a turn whose tools are then refused is MCP support advertised and not
+	// delivered (§4.1).
+	McpServers []string
+
 	// DisabledTools are the tools withheld from the agent. The runner passes
 	// them to a runtime that can block them; where it cannot, the router has
 	// already conveyed them as a standing instruction instead.
@@ -132,8 +140,8 @@ type StepCounter interface {
 	StepEdge() StepEdge
 }
 
-// ReasonMaxStep is what `incomplete_details.reason` says when a step budget
-// stopped the work.
+// ReasonMaxSteps is what `incomplete_details.reason` says when a step budget
+// stopped the work: the protocol's word, [uhp.ReasonMaxSteps].
 //
 // It lives here rather than beside the wall clock's `reasonTimeout` in the
 // service package because both sides need it: the supervisor writes it for the
@@ -141,10 +149,15 @@ type StepCounter interface {
 // of the string in the adapter is how a client ends up reading two different
 // words for one outcome depending on which base ran.
 //
-// Not an error code, and not vendor-prefixed. `incomplete_details` is an open
-// object in the schema, and `incomplete` means the work was stopped part-way —
-// a different claim from an error, which means it could not be done at all.
-const ReasonMaxStep = "max_step"
+// It was `max_step`, after the request field, until Lifecycle §3 named the
+// reasons in 2026-10-19 and spelled this one `max_steps`. 2026-08-11 named no
+// reason at all, so the old word was this server's choice and the new one is
+// not; the rename is ADR-0009's amendment of 2026-11-28.
+//
+// Not an error code, and not vendor-prefixed. `incomplete` means the work was
+// stopped part-way — a different claim from an error, which means it could not
+// be done at all.
+const ReasonMaxSteps = uhp.ReasonMaxSteps
 
 // Delivery reports which parts of a harness's configuration a runtime enforces
 // itself, as opposed to what the router has to convey as a standing
@@ -206,13 +219,28 @@ const (
 	// for that base, and never on the other edge: every base narrates both, and
 	// reading both would halve every step budget silently.
 	//
-	// It carries no name, no arguments and no id, and that is a decision rather
-	// than an omission (#72). The supervisor counts these and nothing else
-	// reads them, because naming a step on the wire would mean inventing the
-	// vocabulary the schema lacks — the mistake that got `tools` and `include`
-	// declined in ADR-0007. A client learns its budget stopped the run from
-	// `incomplete_details.reason`, which is the field for it.
+	// The supervisor counts these. Where the base narrates the call's id, name
+	// and arguments, the update carries them too, and the call is reported on
+	// the response as a `function_call` item (Tasks §3.1); a base that does not
+	// say leaves them empty, and its calls are counted and not reported.
+	//
+	// They used to be left empty everywhere, on the theory that naming a step
+	// on the wire would invent vocabulary the schema lacks (#72). It does not
+	// lack it: `function_call` and `function_call_output` are Tasks §3.1's own
+	// item types, Streaming §2.5 gives them events, and T-12 counts a step
+	// budget from them. What the schema does not describe is the `tools`
+	// *request* field, which is a different thing — ADR-0009, amended.
 	UpdateToolCall UpdateType = "tool_call"
+
+	// UpdateToolResult is the result of a call an earlier UpdateToolCall
+	// reported, matched by ToolCallID, and becomes a `function_call_output`
+	// item. It is never a step: a call is counted once, on its base's edge.
+	//
+	// A result whose call was not reported — because the adapter does not
+	// count that call (claude's ToolSearch), or because it carried no id — is
+	// dropped by the service rather than published as an answer to nothing.
+	// That is what lets a stateless parser emit every result it sees.
+	UpdateToolResult UpdateType = "tool_result"
 
 	UpdateArtifact UpdateType = "artifact"
 
@@ -281,6 +309,16 @@ type RunUpdate struct {
 	// because the two are opposites: Err says the work could not be done, and
 	// this says it was stopped part-way and could be continued.
 	Reason string
+
+	// ToolCallID, ToolName and ToolArguments describe an [UpdateToolCall]:
+	// the base's own id for the call, the tool's name as the agent saw it, and
+	// its arguments as a JSON string. ToolCallID with ToolOutput describes an
+	// [UpdateToolResult]; a tool that failed says so in its output, because a
+	// `function_call_output` has no field of its own for it.
+	ToolCallID    string
+	ToolName      string
+	ToolArguments string
+	ToolOutput    string
 }
 
 // Adapter is the single interface every harness backend must satisfy.

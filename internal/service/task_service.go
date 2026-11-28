@@ -604,6 +604,7 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 		WorkDir:         workDir,
 		SkillDirs:       runtime.SkillDirs,
 		McpConfigPath:   runtime.McpConfigPath,
+		McpServers:      runtime.McpServerNames,
 		DisabledTools:   runtime.DisabledTools,
 		// Zero unless a base enforces its own ceiling, which is grok alone.
 		// The four the supervisor counts are deliberately not told the number:
@@ -765,6 +766,70 @@ func (s *TaskService) applyUpdate(ctx context.Context, task *domain.Task, upd ha
 			ItemID: itemID, OutputIndex: intp(idx), ContentIndex: intp(0),
 		}))
 		return evs, nil
+
+	case harness.UpdateToolCall:
+		// Already counted by the supervisor, which is the only thing a step
+		// is to the budget. What is new here is the report: Tasks §3.1's
+		// `function_call` item, so a client — and T-12, which counts a step
+		// budget from exactly these — can see the calls the agent made.
+		//
+		// A base that narrates a call without naming it reports nothing,
+		// because a `function_call` with no name tells a client less than no
+		// item. Its calls are still counted.
+		if upd.ToolName == "" {
+			return nil, nil
+		}
+		idx, item := task.AppendToolCall(upd.ToolCallID, upd.ToolName, upd.ToolArguments)
+		if err := s.store.UpdateTask(ctx, task); err != nil {
+			return nil, err
+		}
+		// Streaming §2.5: the call arrives as an output item, its arguments
+		// by function_call_arguments events. Every base reports a call's
+		// arguments whole, so there is one `done` and no deltas — which §3
+		// permits, since no optional event type is guaranteed to appear.
+		shell := item
+		shell.Status = "in_progress"
+		shell.Arguments = ""
+		return []uhpgo.Event{
+			seq.next(uhp.Event{
+				Type: "response.output_item.added", Item: &shell,
+				ItemID: item.ID, OutputIndex: intp(idx),
+			}),
+			seq.next(uhp.Event{
+				Type: "response.function_call_arguments.done", Arguments: item.Arguments,
+				ItemID: item.ID, OutputIndex: intp(idx),
+			}),
+			seq.next(uhp.Event{
+				Type: "response.output_item.done", Item: &item,
+				ItemID: item.ID, OutputIndex: intp(idx),
+			}),
+		}, nil
+
+	case harness.UpdateToolResult:
+		// The answer to a call reported above, as a `function_call_output`
+		// matched by call_id. A result for a call that was not reported —
+		// claude's ToolSearch, or a base that gave the call no id — is
+		// dropped here; see domain.Task.AppendToolResult.
+		idx, item, ok := task.AppendToolResult(upd.ToolCallID, upd.ToolOutput)
+		if !ok {
+			return nil, nil
+		}
+		if err := s.store.UpdateTask(ctx, task); err != nil {
+			return nil, err
+		}
+		shell := item
+		shell.Status = "in_progress"
+		shell.Output = ""
+		return []uhpgo.Event{
+			seq.next(uhp.Event{
+				Type: "response.output_item.added", Item: &shell,
+				ItemID: item.ID, OutputIndex: intp(idx),
+			}),
+			seq.next(uhp.Event{
+				Type: "response.output_item.done", Item: &item,
+				ItemID: item.ID, OutputIndex: intp(idx),
+			}),
+		}, nil
 
 	case harness.UpdateArtifact:
 		if upd.Artifact != nil {

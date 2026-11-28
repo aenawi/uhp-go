@@ -12,6 +12,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"github.com/aenawi/uhp-go/internal/harness"
+	"github.com/aenawi/uhp-go/internal/re2schema"
 	"github.com/aenawi/uhp-go/uhp"
 	"github.com/aenawi/uhp-go/uhp/uhpgo"
 )
@@ -58,8 +59,14 @@ func (failingAdapter) Run(context.Context, harness.RunRequest) (<-chan harness.R
 // validates against is the copy this test must use, or the two can disagree.
 func errorSchema(t *testing.T) *jsonschema.Schema {
 	t.Helper()
+	// Adapted for RE2, as uhp/schema_test.go explains: one 2026-10-19 pattern
+	// has a lookahead Go's regexp cannot compile.
+	schema, err := re2schema.Adapt(uhp.SchemaJSON)
+	if err != nil {
+		t.Fatalf("adapt vendored schema for RE2: %v", err)
+	}
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("uhp.json", strings.NewReader(uhp.SchemaJSON)); err != nil {
+	if err := c.AddResource("uhp.json", strings.NewReader(schema)); err != nil {
 		t.Fatalf("add vendored schema: %v", err)
 	}
 	sch, err := c.Compile("uhp.json#/$defs/Error")

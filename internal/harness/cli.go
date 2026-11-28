@@ -154,9 +154,14 @@ type CLIHarness struct {
 	NewWatch func() RunWatch
 
 	// MCPArgs returns argv pointing the CLI at a generated MCP configuration
-	// file. Nil means this runtime has no per-run MCP mechanism, and a harness
-	// configured with MCP servers is refused rather than run without them.
-	MCPArgs func(configPath string) []string
+	// file, given the names of the servers written into it. Nil means this
+	// runtime has no per-run MCP mechanism, and a harness configured with MCP
+	// servers is refused rather than run without them.
+	//
+	// The names are there for a runtime that asks permission before an MCP
+	// tool runs: it is granted those servers, and only those (see
+	// [RunRequest].McpServers).
+	MCPArgs func(configPath string, servers []string) []string
 
 	// DisallowArgs returns argv hard-blocking the named tools. Nil means the
 	// runtime cannot block a tool, and the restriction is conveyed to the
@@ -248,7 +253,7 @@ func (h *CLIHarness) argsFor(req RunRequest) ([]string, error) {
 		return nil, err
 	}
 	if h.MCPArgs != nil && req.McpConfigPath != "" {
-		args = append(args, h.MCPArgs(req.McpConfigPath)...)
+		args = append(args, h.MCPArgs(req.McpConfigPath, req.McpServers)...)
 	}
 	if h.DisallowArgs != nil && len(req.DisabledTools) > 0 {
 		args = append(args, h.DisallowArgs(req.DisabledTools)...)

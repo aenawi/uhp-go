@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/aenawi/uhp-go/internal/domain"
+	"github.com/aenawi/uhp-go/uhp"
 
 	// The driver is pure Go. That is the requirement, not a preference: the
 	// image builds with CGO_ENABLED=0, so a cgo-linked SQLite would not be in
@@ -584,6 +585,38 @@ func (s *SQLiteStore) cursorPosition(ctx context.Context, f domain.SessionFilter
 		return 0, false, fmt.Errorf("store: resolve session cursor: %w", err)
 	}
 	return createdAt, true, nil
+}
+
+// ListUnfinishedTasks returns every task still in_progress. See service.Store.
+//
+// The status lives inside `data`, so this reads it with json_extract and scans
+// the table: there is no index on it, and none is worth a migration. The one
+// caller runs once, at boot, before anything else is served.
+func (s *SQLiteStore) ListUnfinishedTasks(ctx context.Context) ([]*domain.Task, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, data FROM tasks WHERE json_extract(data, '$.status') = ?`,
+		string(uhp.StatusInProgress))
+	if err != nil {
+		return nil, fmt.Errorf("store: list unfinished tasks: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*domain.Task
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return nil, fmt.Errorf("store: list unfinished tasks: %w", err)
+		}
+		task, err := decodeTask(id, data)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list unfinished tasks: %w", err)
+	}
+	return out, nil
 }
 
 // ListSessionTasks returns a session's tasks in the order they ran.

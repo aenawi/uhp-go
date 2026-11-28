@@ -262,3 +262,36 @@ reporting truncated runs as failures.
 **`opencode`'s edge is a standing obligation, not a settled fact.** It is the one base where
 an upstream change — adding a `running` state to `tool_use`, say — would make a strictly
 better answer available. `make probe-steps` after an `opencode` upgrade is what would find it.
+
+## Amendment, 2026-11-28: the reason is `max_steps`
+
+A task stopped by its step ceiling used to report `incomplete_details.reason: "max_step"`,
+after the request field. `2026-08-11` named no reason, so the word was this server's choice.
+Lifecycle §3 in `2026-10-19` names them — `max_steps`, `timeout`, `input_required` — and the
+step budget's is plural. `harness.ReasonMaxSteps` is now `uhp.ReasonMaxSteps`, and the
+supervisor and grok's adapter both write it. Everything else above stands: the budget, the
+field, the edges and the ceiling are unchanged; only the word a client reads when it bites is.
+
+### Claude Code's ToolSearch is not a step, and calls are now reported
+
+Two further changes, from the first run of T-12 against this server (2026-11-28). T-12 sends
+`max_step: 1` on work that needs three calls to an MCP fixture, and counts rounds from the
+response's `function_call` and `function_call_output` items.
+
+**ToolSearch is not counted.** Claude Code 2.1.332 defers an MCP server's tool definitions and
+loads one with a call to its own `ToolSearch` tool before the agent can use it. Counted as a step,
+that call spent `max_step: 1` before the fixture's tool was called — the task ended `incomplete`
+with nothing done. A step bounds the work an agent does; paging in a tool's schema is the CLI's
+bookkeeping, appears only on bases and versions that defer, and would make a client's budget
+buy less work whenever a harness has MCP servers. So claude's parser neither counts nor reports
+a `tool_use` named `ToolSearch`. Captured in `internal/harness/testdata/steps/claude-mcp.jsonl`:
+one Write, one ToolSearch, three fixture calls — four steps.
+
+**Calls are reported.** The section "The supervisor counts, and the capability check is skipped"
+kept a step's name, arguments and id off the wire on the theory that the schema lacked the
+vocabulary. It does not: `function_call` and `function_call_output` are Tasks §3.1's item types,
+and Streaming §2.5 gives them events. Where a base narrates a call's id, name and arguments —
+claude does — the call is now a `function_call` item and its result a `function_call_output`,
+matched by `call_id`. The other four bases still count calls without reporting them; their
+parsers read the edge and nothing more, and each needs its own capture before it reads more.
+

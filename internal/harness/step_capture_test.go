@@ -570,8 +570,8 @@ func TestGrokIsNotCountedAndReportsItsOwnStop(t *testing.T) {
 				"worth continuing, not work that could not be done",
 				got.Type, UpdateIncomplete)
 		}
-		if got.Reason != ReasonMaxStep {
-			t.Errorf("reason = %q, want %q", got.Reason, ReasonMaxStep)
+		if got.Reason != ReasonMaxSteps {
+			t.Errorf("reason = %q, want %q", got.Reason, ReasonMaxSteps)
 		}
 		if got.Err != nil {
 			t.Errorf("the stop carries an error (%v) — `incomplete` has no error object, "+

@@ -578,7 +578,7 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 		if upd.Type == harness.UpdateToolCall && run.maxStep != nil && budgetStop == "" {
 			steps++
 			if stepBudgetSpent(steps, *run.maxStep, run.stepEdge) {
-				budgetStop = harness.ReasonMaxStep
+				budgetStop = harness.ReasonMaxSteps
 				// Stopped through the adapter's own Cancel, for the reasons the
 				// wall clock is: process-group teardown is not reimplemented
 				// here, and a runtime needing more than a signal gets what an

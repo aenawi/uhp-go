@@ -35,6 +35,22 @@ type Harness struct {
 	Skills        []Skill     `json:"skills"`
 	DisabledTools []string    `json:"disabledTools"`
 
+	// Plugins are the Agent Plugins packages installed into this harness, on a
+	// server that reports plugins (Plugins §3). Their servers and skills join
+	// the harness's own for every turn; McpServers and Skills above report only
+	// what was written to them directly, never a plugin's.
+	//
+	// Omitted when there are none, unlike the three lists above, which are
+	// always present. Those are this version's harness and every server reports
+	// them; this one belongs to an optional capability, and a server without it
+	// has no plugins to report — not an empty set of them.
+	Plugins []Plugin `json:"plugins,omitempty"`
+
+	// Environment is the id ("henv_") of the environment this harness's tasks
+	// read, mounted read-only; empty when none. Only on a server that reports
+	// environments (Environments §5).
+	Environment string `json:"environment,omitempty"`
+
 	// MaxStep and TimeoutSeconds are the harness's own budgets, and are
 	// nullable: null means unbounded, which is a different statement from zero.
 	MaxStep        *int `json:"maxStep"`
@@ -130,16 +146,24 @@ type Skill struct {
 	Blob string `json:"blob,omitempty"`
 }
 
-// SkillFile is one member of a skill folder.
+// SkillFile is one member of a skill folder, or of a plugin package.
 type SkillFile struct {
-	// Path is relative to the skill's own folder and may name nested
-	// directories: "SKILL.md", "references/codes.md", "assets/logo.png". A
-	// server MUST reject a path that escapes the folder.
+	// Path is relative to the skill's own folder, or to the plugin root, and
+	// may name nested directories: "SKILL.md", "references/codes.md",
+	// "assets/logo.png". A server MUST reject a path that escapes the folder.
 	Path string `json:"path"`
 	// Content is text content.
 	Content string `json:"content,omitempty"`
 	// ContentB64 is base64 for binary content, preserved byte-for-byte.
 	ContentB64 string `json:"content_b64,omitempty"`
+}
+
+// FileList is the complete bundle of one skill or plugin, as the files
+// endpoints return it: GET /v1/harnesses/{id}/skills/{name}/files and, on a
+// server that reports plugins, /v1/harnesses/{id}/plugins/{name}/files.
+type FileList struct {
+	// Files is required, and is the whole folder rather than SKILL.md alone.
+	Files []SkillFile `json:"files"`
 }
 
 // HarnessCreate is the body of a harness create or update (Harnesses §5).
@@ -148,6 +172,13 @@ type SkillFile struct {
 // noted there. Only Base is required: everything else either has a default or
 // is genuinely optional, and the fields a client did not set are the ones the
 // server computes from the base rather than stores.
+//
+// Since 2026-10-19 a server MUST refuse, with 422, a field the harness object
+// does not have, and a DefaultModel its base does not run
+// (model_not_available), rather than store either as nothing (Harnesses §5.1).
+// What a [Harness] comes back with and cannot be written — id, object,
+// createdAt and the server's own read-only fields — is accepted and ignored,
+// so a harness read and sent back saves.
 type HarnessCreate struct {
 	Name string `json:"name,omitempty"`
 	Base string `json:"base"`
@@ -158,6 +189,15 @@ type HarnessCreate struct {
 	McpServers    []McpServer `json:"mcp_servers,omitempty"`
 	Skills        []Skill     `json:"skills,omitempty"`
 	DisabledTools []string    `json:"disabled_tools,omitempty"`
+
+	// Plugins installs Agent Plugins packages, each written as Files or passed
+	// back as a Blob. Only for a server that reports plugins; one that does not
+	// refuses a non-empty list rather than storing it as nothing.
+	Plugins []Plugin `json:"plugins,omitempty"`
+
+	// Environment is an environment id in the caller's scope, or empty. Only
+	// for a server that reports environments.
+	Environment string `json:"environment,omitempty"`
 
 	MaxStep        *int `json:"max_step,omitempty"`
 	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`

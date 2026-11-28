@@ -31,7 +31,10 @@ const mcpConfigName = ".uhp/mcp.json"
 type runtimeConfig struct {
 	SkillDirs     []string
 	McpConfigPath string
-	DisabledTools []string
+	// McpServerNames are the servers in McpConfigPath, by the names written
+	// there, for a runtime that has to be granted them (harness.RunRequest).
+	McpServerNames []string
+	DisabledTools  []string
 
 	// StandingInstructions is the harness's own block, prepended to the task
 	// input. It holds the system prompt, plus anything the runtime cannot
@@ -90,11 +93,12 @@ func (s *TaskService) prepareRuntime(
 	}
 
 	if servers := enabledServers(cfg.McpServers); len(servers) > 0 {
-		path, err := writeMcpConfig(workDir, servers)
+		path, names, err := writeMcpConfig(workDir, servers)
 		if err != nil {
 			return runtimeConfig{}, err
 		}
 		out.McpConfigPath = path
+		out.McpServerNames = names
 	}
 
 	if len(cfg.DisabledTools) > 0 {
@@ -278,16 +282,16 @@ type mcpEntry struct {
 }
 
 // writeMcpConfig writes the enabled servers to a file the runtime can read,
-// and returns its path.
+// and returns its path and the names the servers were written under, sorted.
 //
 // The credential is materialized as an Authorization header rather than a
 // field of its own, which is what an HTTP MCP transport actually needs. The
 // file lands inside the session's working directory at 0600 — the agent runs
 // there, so this is not a secrecy boundary against the agent itself, but it is
 // one against everything else on the host.
-func writeMcpConfig(workDir string, servers []uhp.McpServer) (string, error) {
+func writeMcpConfig(workDir string, servers []uhp.McpServer) (string, []string, error) {
 	if workDir == "" {
-		return "", fmt.Errorf("%w: mcp servers need a session working directory; set UHP_WORKSPACE",
+		return "", nil, fmt.Errorf("%w: mcp servers need a session working directory; set UHP_WORKSPACE",
 			ErrFilesUnsupported)
 	}
 	doc := mcpDocument{McpServers: make(map[string]mcpEntry, len(servers))}
@@ -307,16 +311,24 @@ func writeMcpConfig(workDir string, servers []uhp.McpServer) (string, error) {
 
 	path := filepath.Join(workDir, filepath.FromSlash(mcpConfigName))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("service: create mcp config directory: %w", err)
+		return "", nil, fmt.Errorf("service: create mcp config directory: %w", err)
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return "", fmt.Errorf("service: encode mcp config: %w", err)
+		return "", nil, fmt.Errorf("service: encode mcp config: %w", err)
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return "", fmt.Errorf("service: write mcp config: %w", err)
+		return "", nil, fmt.Errorf("service: write mcp config: %w", err)
 	}
-	return path, nil
+	// From the document rather than from the input, so a name is granted
+	// exactly as the runtime will know it — sanitized, and once even if two
+	// entries sanitized to the same name.
+	names := make([]string, 0, len(doc.McpServers))
+	for name := range doc.McpServers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return path, names, nil
 }
 
 func transportOf(m uhp.McpServer) string {

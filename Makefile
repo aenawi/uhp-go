@@ -3,8 +3,17 @@
 # Pinned so a laptop and a CI runner see the same rule set. A linter that
 # changes its mind between two machines turns a green build into an argument,
 # and @latest is how that happens. Bump here; CI reads these.
-GOLANGCI_VERSION ?= v2.13.2
-GOSEC_VERSION    ?= v2.22.10
+#
+# golangci-lint went from v2.13.2 to v2.15.0 on 2026-11-28 because v2.13.2
+# cannot read the export data Go 1.27 writes ("export data version 5 is
+# greater than maximum supported version 4"), so on a laptop with Go 1.27 every
+# package failed to type-check and the pre-push hook could not pass. v2.15.0
+# reads both, builds with Go 1.26 as CI does, and reports 0 issues on 1.26.6
+# and on 1.27.4. gosec moved from v2.22.10 to v2.30.0 the same day, for the
+# same reason ("package without types was imported" on Go 1.27); v2.30.0 builds
+# with Go 1.26 and reports 0 issues on both.
+GOLANGCI_VERSION ?= v2.15.0
+GOSEC_VERSION    ?= v2.30.0
 GOVULNCHECK_VERSION ?= v1.7.0
 GITLEAKS_VERSION ?= 8.30.1
 
@@ -143,14 +152,19 @@ conformance:
 # defends, so leaving it behind lets the score fall back to it unnoticed.
 #
 # The floor and UHP_CLASS move together, and this is the one place that says so.
-# The gate below defaults to `core`, which is 40 checks since harnessrouter#46
-# added T-08/T-09/T-10. Full is 64: 40 core, 8 extended, 16 full, the last of
-# those grown by the seven R checks of harnessrouter#45, by R-08 of
-# harnessrouter#55, and by F-08 of harnessrouter v0.15.5. Point UHP_CLASS at a
-# higher class without raising this and the gate keeps defending 40 while
-# reporting on 64, which is a gate that cannot fail.
+# The gate below defaults to `core`, which is 41 checks at suite
+# 2026.10.19.post11: harnessrouter#46 added T-08/T-09/T-10 and 2026.10.19.post1
+# added T-11. Full is 111 checks, and the floor for it is 68 rather than 111:
+# 41 core, 9 extended (X-09 joined in 2026.9.12) and 18 of the 61 full checks.
+# The other 43 full checks belong to capabilities the specification makes
+# optional at every class — plugins, environments, memories, branching,
+# questions, resume, an idempotent harness create — which this server reports
+# false, so each skips on it; check-conformance.py accepts exactly those skips,
+# as not claimed, when it is given the server's discovery document. Point
+# UHP_CLASS at a higher class without raising this and the gate keeps defending
+# 41 while reporting on 111, which is a gate that cannot fail.
 #
-#   UHP_CLASS=full  →  CONFORMANCE_FLOOR=64
+#   UHP_CLASS=full  →  CONFORMANCE_FLOOR=68
 #
 # Both denominators moved under a floor that did not, which is the failure this
 # comment now exists to prevent. The suite grew by ten checks upstream and the
@@ -161,8 +175,9 @@ conformance:
 # Do not set a floor of 45 for `extended`. X-06 and X-07 only test something if
 # the agent writes a file, and whether it does is the model's choice on the day:
 # the 2026-08-23 extended run skipped X-07 and the full run passed it, same
-# server, ninety seconds apart. check-conformance.py refuses skips outright,
-# which is the right answer — but it means `extended` is not a class to gate on.
+# server, ninety seconds apart. check-conformance.py refuses those skips — the
+# only ones it accepts are the optional series above — which is the right
+# answer, but it means `extended` is not a class to gate on.
 #
 # This gate was red at 36/37 and is now green: 2026-08-24 scored 37/37 with no
 # skips, T-03 reading `claude-opus-5[1m]` off a task that named no model (#43).
@@ -174,8 +189,9 @@ conformance:
 # configuration that found #43 while three pinned runs walked straight past it,
 # and it stops being worth anything the moment someone adds `--model` here to
 # make a run reproducible.
-CONFORMANCE_FLOOR ?= 40
+CONFORMANCE_FLOOR ?= 41
 CONFORMANCE_REPORT ?= conformance-report.json
+CONFORMANCE_DISCOVERY ?= conformance-discovery.json
 
 # Which suite those numbers are about. The floor says how many checks passed;
 # this says how many there were to pass, by naming the revision the count came
@@ -202,7 +218,14 @@ CONFORMANCE_REPORT ?= conformance-report.json
 # and CONFORMANCE_FLOOR together. `make test-scripts` refuses a pin that
 # docs/conformance.md does not name, so the two cannot drift apart quietly the
 # way the floor and the prose score still can.
-CONFORMANCE_SUITE_REVISION ?= ae233fdc851abb9f6a65781108eea88362609d18
+#
+# The move to 22077576 (tag v0.41.29, suite 2026.10.19.post11) broke that order,
+# and docs/conformance.md says so: the previous pin had been rewritten out of
+# upstream's history, so the gate could not be run at it either. The full gate
+# ran the same day, twice: 67 with T-12 skipped and refused, then — once tool
+# calls were reported and claude's MCP servers granted — 68 passed, 0 failed,
+# 43 not claimed, and the gate green.
+CONFORMANCE_SUITE_REVISION ?= 22077576ad40abc824c3350af5340d100380d506
 CONFORMANCE_UPSTREAM ?= HarnessRouter/harnessrouter
 
 # Gate for CI: the same suite, but its result is asserted rather than read.
@@ -249,9 +272,16 @@ conformance-gate:
 		--api-key "$$UHP_API_KEY" --class $${UHP_CLASS:-core} \
 		--harness-id "$$UHP_HARNESS_ID" \
 		--json $(CONFORMANCE_REPORT) --plain
+	# The server's own discovery document, read from the server just measured
+	# and written over whatever the last run left: a skip is accepted as not
+	# claimed only for a capability this says is false. Unauthenticated, as
+	# Lifecycle §2 requires of GET /v1/uhp.
+	@python3 -c 'import sys, urllib.request; sys.stdout.write(urllib.request.urlopen(sys.argv[1].rstrip("/") + "/v1/uhp", timeout=10).read().decode())' \
+		"$${UHP_BASE_URL:-http://localhost:8080}" > $(CONFORMANCE_DISCOVERY)
 	@python3 scripts/check-conformance.py $(CONFORMANCE_REPORT) $(CONFORMANCE_FLOOR) \
 		--suite-revision "$$(python3 scripts/suite-revision.py)" \
-		--expect-revision $(CONFORMANCE_SUITE_REVISION)
+		--expect-revision $(CONFORMANCE_SUITE_REVISION) \
+		--discovery $(CONFORMANCE_DISCOVERY)
 
 # Has the suite moved on without us? Advisory, and deliberately so: a revision
 # moving upstream is not a defect here, only a reason to re-run the gate and

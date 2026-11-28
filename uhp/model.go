@@ -27,6 +27,12 @@ type HarnessModels struct {
 	// Fallback is what it substitutes when the named model cannot be served —
 	// and substituting means declaring it in the response (Tasks §1.3), not
 	// quietly running something else.
+	//
+	// Deprecated: Tasks §1.3 makes the substitute the harness's Default, so
+	// Fallback only ever repeats it, and a server that refuses an unavailable
+	// model (model_unavailable) runs nothing in its place. Read Default and
+	// each model's Available. Servers keep sending it; the specification
+	// removes it no earlier than the second version after 2026-10-19.
 	Fallback string  `json:"fallback,omitempty"`
 	Models   []Model `json:"models"`
 }

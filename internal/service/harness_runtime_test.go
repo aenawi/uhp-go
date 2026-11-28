@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aenawi/uhp-go/internal/domain"
@@ -309,5 +311,54 @@ func TestSkillFolderNamesAreSanitized(t *testing.T) {
 		if got := sanitizeSkillName(name); got != want {
 			t.Fatalf("sanitizeSkillName(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+// requestRecorder is the echo harness, remembering the request it was run with.
+type requestRecorder struct {
+	echoAdapter
+	mu  sync.Mutex
+	got harness.RunRequest
+}
+
+func (a *requestRecorder) Run(ctx context.Context, req harness.RunRequest) (<-chan harness.RunUpdate, error) {
+	a.mu.Lock()
+	a.got = req
+	a.mu.Unlock()
+	return a.echoAdapter.Run(ctx, req)
+}
+
+// A runtime that asks permission before an MCP tool runs is granted the
+// configured servers, so the run is handed their names — the enabled ones, as
+// written into the generated configuration (sanitized), and no disabled one.
+func TestTheRunIsHandedTheConfiguredMcpServersByName(t *testing.T) {
+	hs, err := store.NewFileHarnesses(filepath.Join(t.TempDir(), "harnesses.json"))
+	if err != nil {
+		t.Fatalf("harness store: %v", err)
+	}
+	rec := &requestRecorder{}
+	reg := harness.NewRegistry()
+	reg.Register(rec)
+	svc := NewTaskService(reg, store.NewMemoryStore(), slog.Default(),
+		WithHarnessStore(hs), WithWorkspace(t.TempDir()))
+	ctx := context.Background()
+	off := false
+	h, err := svc.CreateHarness(ctx, HarnessSpec{Name: "x", Base: "echo", McpServers: []uhp.McpServer{
+		{Name: "search docs", URL: "https://a.example.invalid/mcp"},
+		{Name: "fixture", URL: "https://b.example.invalid/mcp"},
+		{Name: "shelved", URL: "https://c.example.invalid/mcp", Enabled: &off},
+	}})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	runOn(t, svc, h.ID, "go")
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if want := []string{"fixture", "search-docs"}; !reflect.DeepEqual(rec.got.McpServers, want) {
+		t.Errorf("McpServers = %v, want %v", rec.got.McpServers, want)
+	}
+	if rec.got.McpConfigPath == "" {
+		t.Error("the run was handed names without the configuration they name")
 	}
 }

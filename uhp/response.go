@@ -6,11 +6,12 @@ import "encoding/json"
 // four terminal ones.
 //
 // The three terminal failures are not interchangeable and the distinction is
-// the client's, not the server's convenience. StatusIncomplete means a budget
-// stopped the work and continuing is usually worth trying; StatusFailed means
-// it could not be done; StatusCancelled means the client asked for a stop and
-// MUST NOT be reported as failed, because a client that got what it asked for
-// has not hit an error.
+// the client's, not the server's convenience. StatusIncomplete means the work
+// stopped short — at a budget, or on a question for the person — and continuing
+// is usually worth trying, with [Response].IncompleteDetails saying which;
+// StatusFailed means it could not be done; StatusCancelled means the client
+// asked for a stop and MUST NOT be reported as failed, because a client that
+// got what it asked for has not hit an error.
 type ResponseStatus string
 
 const (
@@ -19,6 +20,24 @@ const (
 	StatusFailed     ResponseStatus = "failed"
 	StatusIncomplete ResponseStatus = "incomplete"
 	StatusCancelled  ResponseStatus = "cancelled"
+)
+
+// The reasons Lifecycle §3 names for [Response].IncompleteDetails["reason"].
+//
+// The list is open: a server may give its own word for another cause. These
+// three are the protocol's, and a server that stops work for one of their
+// causes uses the protocol's word rather than its own.
+const (
+	// ReasonMaxSteps: the step budget (max_step) stopped the work. Plural,
+	// although the request field is singular; the specification spells the
+	// reason this way, and this server once spelled it `max_step`.
+	ReasonMaxSteps = "max_steps"
+	// ReasonTimeout: the wall-clock budget (timeout_seconds) stopped the work.
+	// Not the `timeout` error code, which says the work could not be done.
+	ReasonTimeout = "timeout"
+	// ReasonInputRequired: the harness ended its turn on a question for the
+	// person (Tasks §3.2).
+	ReasonInputRequired = "input_required"
 )
 
 // Response is what a unit of work is reported as: UHP's response object, and
@@ -45,7 +64,14 @@ type Response struct {
 	// Error is non-null only when Status is StatusFailed.
 	Error *Error `json:"error"`
 
-	// IncompleteDetails says why a StatusIncomplete response stopped.
+	// IncompleteDetails says why a StatusIncomplete response stopped, and is
+	// null on every other status. When present it carries "reason" — one of
+	// [ReasonMaxSteps], [ReasonTimeout], [ReasonInputRequired], or a server's
+	// own word for another cause — and may carry more.
+	//
+	// A map, although 2026-10-19 types the object, because the type it gives
+	// is one required string and an open remainder; a struct would hold the
+	// string and drop everything else a server put there.
 	IncompleteDetails map[string]any `json:"incomplete_details"`
 
 	// PreviousResponseID is the response this one continues, or null.
@@ -118,9 +144,10 @@ func (r Response) MarshalJSON() ([]byte, error) {
 // OutputItem is one element of a response's output array.
 //
 // UHP's output is an ordered array of typed items — message, reasoning,
-// function_call, function_call_output — and the list is open. A client MUST
-// tolerate item types it does not recognise, and one that renders only message
-// items and ignores everything else is a valid client.
+// function_call, function_call_output, and input_request on a server that
+// reports input_requests — and the list is open. A client MUST tolerate item
+// types it does not recognise, and one that renders only message items and
+// ignores everything else is a valid client.
 type OutputItem struct {
 	ID string `json:"id,omitempty"`
 	// Type is open. The schema gives examples, not an enum.
@@ -142,6 +169,33 @@ type OutputItem struct {
 	// Arguments is JSON as a string, not a nested object.
 	Arguments string `json:"arguments,omitempty"`
 	Output    string `json:"output,omitempty"`
+
+	// Kind, Prompt, Options and ExpiresAt are an input_request's: the question
+	// a task ended on (Tasks §3.2). The item's ID is "inreq_"-prefixed and is
+	// what the answer, an [InputResponse], names.
+	//
+	// Kind is "choice", "confirm", "free_text" or "secret".
+	Kind string `json:"kind,omitempty"`
+	// Prompt is the question, as the person reads it.
+	Prompt string `json:"prompt,omitempty"`
+	// Options are a choice's or a confirm's alternatives; the answer is one id.
+	// A confirm without options is answered "yes" or "no".
+	Options []InputRequestOption `json:"options,omitempty"`
+	// ExpiresAt is Unix seconds after which an answer is refused
+	// input_request_expired.
+	ExpiresAt int64 `json:"expires_at,omitempty"`
+}
+
+// InputRequestOption is one alternative of an input_request's choice or
+// confirm (Tasks §3.2).
+//
+// The schema describes it inline, inside OutputItem.options, so the name is
+// this package's rather than the protocol's.
+type InputRequestOption struct {
+	// ID is what an answer names. Required.
+	ID string `json:"id"`
+	// Label is what the person reads. Required.
+	Label string `json:"label"`
 }
 
 // ContentPart is one part of an output item's content.
@@ -196,6 +250,23 @@ type Annotation struct {
 	StartIndex *int `json:"start_index,omitempty"`
 	EndIndex   *int `json:"end_index,omitempty"`
 }
+
+// Deleted is the answer to a delete: DELETE /v1/responses/{id},
+// /v1/sessions/{id} and /v1/harnesses/{id} each return the id that is gone and
+// deleted: true.
+//
+// A delete answers 200 with this body rather than 204 with none, so a client
+// decodes a body on every 2xx. A harness delete may add to it — sessions and
+// restorableUntil (Harnesses §5.3) — which the schema leaves open for.
+type Deleted struct {
+	ID      string `json:"id"`
+	Deleted bool   `json:"deleted"`
+}
+
+// FreeObject is the schema's name for an object it leaves entirely open: any
+// keys, any values. It describes no shape of its own, and is here because
+// every schema object has a type in this package.
+type FreeObject map[string]any
 
 // Usage accounts for the tokens a task consumed.
 //

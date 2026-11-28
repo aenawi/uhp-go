@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aenawi/uhp-go/internal/harness"
+	"github.com/aenawi/uhp-go/uhp"
 )
 
 // DefaultTaskBudget is how long a task may run when nothing narrows it.
@@ -25,14 +26,14 @@ import (
 const DefaultTaskBudget = 30 * time.Minute
 
 // reasonTimeout is what `incomplete_details.reason` says when the wall clock
-// stopped the work.
+// stopped the work: the protocol's word, which Lifecycle §3 names since
+// 2026-10-19.
 //
-// It is not vendor-prefixed, and it is not an error code. `incomplete_details`
-// is an open object in the schema, and the protocol's own `timeout` *error*
-// code is a different thing entirely — an error means the work could not be
-// done, and this means it was stopped part-way. See docs/conformance.md, where
-// the two are told apart.
-const reasonTimeout = "timeout"
+// It is not vendor-prefixed, and it is not an error code. The protocol's own
+// `timeout` *error* code is a different thing entirely — an error means the
+// work could not be done, and this means it was stopped part-way. See
+// docs/conformance.md, where the two are told apart.
+const reasonTimeout = uhp.ReasonTimeout
 
 // resolveBudget picks the wall-clock budget for one run: the shortest of the
 // three bounds that are set — the request's, the harness's, and the

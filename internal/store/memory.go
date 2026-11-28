@@ -126,8 +126,7 @@ func (s *MemoryStore) AppendArtifact(_ context.Context, taskID string, a domain.
 func (s *MemoryStore) CreateSession(_ context.Context, sess *domain.Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := *sess
-	s.sessions[sess.ID] = &cp
+	s.sessions[sess.ID] = copySession(sess)
 	return nil
 }
 
@@ -140,8 +139,7 @@ func (s *MemoryStore) GetSession(_ context.Context, id string) (*domain.Session,
 	if !ok {
 		return nil, false, nil
 	}
-	cp := *sess
-	return &cp, true, nil
+	return copySession(sess), true, nil
 }
 
 func (s *MemoryStore) UpdateSession(_ context.Context, sess *domain.Session) error {
@@ -150,8 +148,7 @@ func (s *MemoryStore) UpdateSession(_ context.Context, sess *domain.Session) err
 	if _, ok := s.sessions[sess.ID]; !ok {
 		return fmt.Errorf("store: session %s not found", sess.ID)
 	}
-	cp := *sess
-	s.sessions[sess.ID] = &cp
+	s.sessions[sess.ID] = copySession(sess)
 	return nil
 }
 
@@ -287,6 +284,18 @@ func (s *MemoryStore) revokeLocked(sessionID string) (string, bool) {
 // this store would otherwise share. Storage would then track a live run
 // whether or not UpdateTask was ever called, and a failed update would leave
 // the "unwritten" text in place anyway.
+// copySession is a session no caller shares with this store. Every field but
+// BranchedFrom is a value, so a struct copy covers them; BranchedFrom is a
+// pointer, and a struct copy would hand two callers the same branch record.
+func copySession(sess *domain.Session) *domain.Session {
+	cp := *sess
+	if sess.BranchedFrom != nil {
+		b := *sess.BranchedFrom
+		cp.BranchedFrom = &b
+	}
+	return &cp
+}
+
 func copyTask(t *domain.Task) *domain.Task {
 	cp := *t
 	cp.Metadata = copyAnyMap(t.Metadata)
@@ -343,6 +352,10 @@ func copyOutputItem(item uhp.OutputItem) uhp.OutputItem {
 		}
 		item.Summary = summary
 	}
+	// An input_request's options are plain values, so copying the slice is a
+	// deep copy. Nothing here writes one yet; the copy is for the day
+	// something does, since this is the one function that has to know.
+	item.Options = copySlice(item.Options)
 	return item
 }
 
@@ -423,8 +436,7 @@ func (s *MemoryStore) ListSessions(_ context.Context, f domain.SessionFilter) (d
 		if f.HarnessID != "" && sess.HarnessID != f.HarnessID {
 			continue
 		}
-		cp := *sess
-		all = append(all, &cp)
+		all = append(all, copySession(sess))
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].CreatedAt != all[j].CreatedAt {
@@ -458,6 +470,21 @@ func (s *MemoryStore) ListSessions(_ context.Context, f domain.SessionFilter) (d
 		next = page[len(page)-1].ID
 	}
 	return domain.SessionPage{Sessions: page, NextCursor: next}, nil
+}
+
+// ListUnfinishedTasks returns every task still in_progress, in no particular
+// order. See service.Store.
+func (s *MemoryStore) ListUnfinishedTasks(_ context.Context) ([]*domain.Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var out []*domain.Task
+	for _, t := range s.tasks {
+		if t.Status == uhp.StatusInProgress {
+			out = append(out, copyTask(t))
+		}
+	}
+	return out, nil
 }
 
 // ListSessionTasks returns a session's tasks in the order they ran.

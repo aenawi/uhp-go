@@ -227,6 +227,30 @@ func requireDefaultHarness(cfg config.Config, tasks *service.TaskService, log *s
 	}
 }
 
+// settleInterrupted ends the tasks a previous process was running when it
+// stopped, before this one serves anything (Lifecycle §3: `failed`, with
+// `error.detail.reason: "interrupted"`). See service.TaskService.SettleInterrupted.
+//
+// A failure is logged and does not stop the server. The tasks it could not
+// settle stay in_progress, which is what every task in this position did
+// before this existed; refusing to start over it would turn an unreadable row
+// into an outage.
+func settleInterrupted(tasks *service.TaskService, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	n, err := tasks.SettleInterrupted(ctx)
+	if err != nil {
+		log.Error("settle tasks a previous process left running", "error", err, "settled", n)
+		return
+	}
+	if n > 0 {
+		// Warn, not Info: each of these was somebody's task, cut short by
+		// whatever stopped the last process, and an operator reading the log
+		// after a crash is looking for exactly this line.
+		log.Warn("tasks a previous process left running were marked interrupted", "count", n)
+	}
+}
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := config.Load()
@@ -309,6 +333,7 @@ func main() {
 	}
 	taskService := service.NewTaskService(registry, taskStore, log, opts...)
 	requireDefaultHarness(cfg, taskService, log)
+	settleInterrupted(taskService, log)
 
 	server := transporthttp.NewServer(taskService, log, cfg.APIKeys, cfg.MaxBodyBytes)
 

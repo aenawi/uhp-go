@@ -86,7 +86,7 @@ class ReportTempDir(unittest.TestCase):
         return json.loads(Path(path).read_text())
 
 
-PIN = "ae233fdc851abb9f6a65781108eea88362609d18"
+PIN = "22077576ad40abc824c3350af5340d100380d506"
 OTHER = "95b96d7ce473ab59d510e1690c73cc6660d0a73e"
 
 
@@ -115,6 +115,78 @@ class CheckConformance(ReportTempDir):
         code, out, _ = run(check_conformance, [path, "62"])
         self.assertEqual(code, 1)
         self.assertIn("X-07", out)
+
+    # Optional series (#OPTIONAL_SERIES): a skip the server earned by reporting
+    # the capability false is not claimed, and every other skip is still
+    # refused.
+    def write_discovery(self, **capabilities) -> str:
+        path = self.dir / "discovery.json"
+        path.write_text(json.dumps({"object": "uhp.discovery", "capabilities": capabilities}))
+        return str(path)
+
+    def test_an_optional_series_the_server_declines_is_not_claimed(self):
+        path = self.write_report(report(
+            skipped_not_verified=["P-01", "EN-01", "T-15"],
+            summary={"pass": 68, "fail": 0, "skip": 3, "error": 0, "total": 71}))
+        disc = self.write_discovery(plugins=False, environments=False, resume=False)
+        code, out, _ = run(check_conformance, [path, "68", "--discovery", disc])
+        self.assertEqual(code, 0, out)
+        self.assertIn("3 not claimed", out)
+        self.assertIn("plugins false — P-01", out)
+
+    def test_a_skip_in_a_series_whose_capability_is_claimed_is_refused(self):
+        path = self.write_report(report(
+            skipped_not_verified=["P-01"],
+            summary={"pass": 68, "fail": 0, "skip": 1, "error": 0, "total": 69}))
+        disc = self.write_discovery(plugins=True)
+        code, out, _ = run(check_conformance, [path, "68", "--discovery", disc])
+        self.assertEqual(code, 1)
+        self.assertIn("P-01", out)
+
+    def test_an_omitted_capability_is_not_a_decision(self):
+        # Lifecycle §2: false is reported, never left out. A document that
+        # leaves the key out has not said it declines anything.
+        path = self.write_report(report(
+            skipped_not_verified=["ME-01"],
+            summary={"pass": 68, "fail": 0, "skip": 1, "error": 0, "total": 69}))
+        disc = self.write_discovery(plugins=False)
+        code, out, _ = run(check_conformance, [path, "68", "--discovery", disc])
+        self.assertEqual(code, 1)
+        self.assertIn("ME-01", out)
+
+    def test_a_skip_outside_the_optional_series_is_still_refused(self):
+        path = self.write_report(report(
+            skipped_not_verified=["X-07", "P-01"],
+            summary={"pass": 68, "fail": 0, "skip": 2, "error": 0, "total": 70}))
+        disc = self.write_discovery(plugins=False)
+        code, out, _ = run(check_conformance, [path, "68", "--discovery", disc])
+        self.assertEqual(code, 1)
+        self.assertIn("X-07", out)
+        self.assertNotIn("P-01", out.split("not verified")[1].splitlines()[0])
+
+    def test_without_discovery_every_skip_is_refused(self):
+        path = self.write_report(report(
+            skipped_not_verified=["P-01"],
+            summary={"pass": 68, "fail": 0, "skip": 1, "error": 0, "total": 69}))
+        code, out, _ = run(check_conformance, [path, "68"])
+        self.assertEqual(code, 1)
+        self.assertIn("P-01", out)
+
+    def test_an_unreadable_discovery_document_is_a_failure(self):
+        path = self.write_report(report())
+        code, _, err = run(check_conformance, [path, "64", "--discovery", str(self.dir / "nope.json")])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read", err)
+
+    def test_the_optional_series_are_the_suites_forty_three(self):
+        # Pinned so the list cannot grow by accident: a new optional check is
+        # accepted as unclaimed only once someone has read it and added it.
+        series = check_conformance.OPTIONAL_SERIES
+        checks = [c for ids in series.values() for c in ids]
+        self.assertEqual(len(checks), 43)
+        self.assertEqual(len(set(checks)), 43)
+        self.assertEqual(set(series), {"plugins", "environments", "memories", "session_branching",
+                                       "input_requests", "resume", "harness_idempotency"})
 
     def test_a_shrunken_denominator_is_refused(self):
         path = self.write_report(report(

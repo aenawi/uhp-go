@@ -35,7 +35,7 @@ jobs:
           # supports; this states what CI builds with.
           #
           # 1.26 specifically because the pinned tools set it: govulncheck
-          # v1.7.0 needs >= 1.25 and golangci-lint v2.13.2 needs >= 1.26. That
+          # v1.7.0 needs >= 1.25 and golangci-lint v2.15.0 needs >= 1.26. That
           # is a hard floor rather than a preference, because setup-go v7 runs
           # with GOTOOLCHAIN=local, so the version named here is the only one
           # `go install` can use — it cannot quietly fetch a newer one the way

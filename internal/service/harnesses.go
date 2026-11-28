@@ -58,6 +58,27 @@ func (e *UnsupportedBaseError) Error() string {
 	return fmt.Sprintf("service: harness base %q is not supported by this server", e.Base)
 }
 
+// UnsupportedModelError is a harness default model its base does not run,
+// refused when the harness is written rather than at its first task.
+//
+// It carries the models the base does run, so the refusal can list them:
+// Harnesses §5.1 (2026-10-19) makes this `422 model_not_available`, and a
+// client fixing a harness needs to know what to fix it to. It is still
+// [harness.ErrUnsupportedModel] underneath, which is what a request on a
+// version before 2026-10-19 is answered with — see the harness handlers.
+type UnsupportedModelError struct {
+	Model   string
+	Base    string
+	Offered []string
+}
+
+func (e *UnsupportedModelError) Error() string {
+	return fmt.Sprintf("%v %q for base %q (supported: %v)",
+		harness.ErrUnsupportedModel, e.Model, e.Base, e.Offered)
+}
+
+func (e *UnsupportedModelError) Unwrap() error { return harness.ErrUnsupportedModel }
+
 // HarnessSpec is the configuration a client supplies on create or update.
 //
 // There is no "absent" for an optional field, because Harnesses §5.2 defines
@@ -411,6 +432,8 @@ func (s *TaskService) writeHarness(
 		// what keeps a value stored before the field was enforced from making
 		// every later edit a `400`.
 		MaxStep: existing.MaxStep,
+		// The same, for the default model: compared against, never kept.
+		DefaultModel: existing.DefaultModel,
 	}, base)
 	if err != nil {
 		return uhpgo.Harness{}, err
@@ -514,7 +537,12 @@ func (s *TaskService) managedConfig(ctx context.Context, id string) (domain.Harn
 // because there is no catalogue left to check against and inventing a refusal
 // would be worse than storing a value for a harness that cannot run anyway.
 func (s *TaskService) applySpec(spec HarnessSpec, keep domain.HarnessConfig, base harness.Adapter) (domain.HarnessConfig, error) {
-	if base != nil {
+	// Checked only when the model is changing, for the reason the step
+	// ceiling below is: a base's catalogue moves — a CLI upgrade drops a model
+	// — and a harness saved on the old one would otherwise refuse every edit
+	// until somebody chose a new model, including a rename that never touched
+	// it. The reference server draws the line in the same place.
+	if base != nil && spec.DefaultModel != keep.DefaultModel {
 		if err := validateDefaultModel(base, spec.DefaultModel); err != nil {
 			return domain.HarnessConfig{}, err
 		}
@@ -694,8 +722,7 @@ func validateDefaultModel(base harness.Adapter, model string) error {
 	// Same reasoning as an unsupported base: a default the runtime cannot
 	// serve is a configuration that fails at the first task, once the client
 	// has committed to it.
-	return fmt.Errorf("%w %q for base %q (supported: %v)",
-		harness.ErrUnsupportedModel, model, info.Base, info.Models)
+	return &UnsupportedModelError{Model: model, Base: info.Base, Offered: append([]string(nil), info.Models...)}
 }
 
 // normalizeMcpServers validates the MCP entries and makes their defaults

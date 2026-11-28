@@ -65,14 +65,20 @@ HARNESS_ARGV = [
 
 # CLIHarness.MCPArgs and CLIHarness.DisallowArgs, with the run-time values left
 # as placeholders. The Go test substitutes the same two strings.
-MCP_ARGV = ["--mcp-config", "<config>"]
+MCP_ARGV = ["--mcp-config", "<config>", "--allowedTools", "mcp__<server>__*"]
 DISALLOW_ARGV = ["--disallowedTools", "<tools>"]
 
-# Scaffolding, and deliberately not part of any list above: uhpd never sends
-# `--allowedTools`. A tool call in `-p` mode needs a permission decision and
-# there is no one to ask, so without this the control run fails for a reason
-# that has nothing to do with the flag under test — and a control that cannot
-# succeed cannot support the conclusion the blocked run draws from it.
+# Scaffolding for the Bash runs, and deliberately not part of any list above. A
+# tool call in `-p` mode needs a permission decision and there is no one to ask,
+# so without this the control run fails for a reason that has nothing to do with
+# the flag under test — and a control that cannot succeed cannot support the
+# conclusion the blocked run draws from it.
+#
+# For the configured MCP server it used to be scaffolding too, and that was the
+# defect: uhpd never sent it, so on a host whose settings did not already allow a
+# configured server's tools, every call to one was refused while this probe
+# passed. uhpd sends it for its configured servers now, which is why it is in
+# MCP_ARGV above rather than added here.
 ALLOW_FLAG = "--allowedTools"
 
 BLOCKED_TOOL = "Bash"
@@ -245,10 +251,9 @@ def check_mcp(work: str, mod, timeout: float, problems: list[str], notes: list[s
     # than from a string here: a renamed tool would otherwise fail check 3 as
     # though `--mcp-config` had stopped working.
     prompt = f"Call the tool {mod.TOOL_NAME} and reply with only the text it returns."
-    mcp_args = substitute(MCP_ARGV, {"<config>": config_path})
-    allow = [ALLOW_FLAG, f"mcp__{CONFIGURED_SERVER}__{mod.TOOL_NAME}"]
+    mcp_args = substitute(MCP_ARGV, {"<config>": config_path, "<server>": CONFIGURED_SERVER})
 
-    run = Run("mcp configured", mcp_args + allow, prompt, work, timeout)
+    run = Run("mcp configured", mcp_args, prompt, work, timeout)
     notes.append(run.note())
     if run.failed_to_start:
         problems.append(f"claude rejected {MCP_ARGV[0]}: the spelling is wrong and every task "
@@ -290,7 +295,7 @@ def check_mcp(work: str, mod, timeout: float, problems: list[str], notes: list[s
     # property of the invocation rather than of a machine that happened to have
     # no other MCP configuration.
     open(host_log, "w").close()
-    loose = Run("mcp without --strict-mcp-config", mcp_args + allow, prompt, work, timeout,
+    loose = Run("mcp without --strict-mcp-config", mcp_args, prompt, work, timeout,
                 base=[a for a in HARNESS_ARGV if a != "--strict-mcp-config"])
     notes.append(loose.note())
     leaked = contacts(host_log)
@@ -315,10 +320,16 @@ def check_mcp(work: str, mod, timeout: float, problems: list[str], notes: list[s
 
 
 def substitute(argv: list[str], values: dict[str, str]) -> list[str]:
-    """Fill a pinned flag list's placeholders. The list is compared to the Go
-    declaration verbatim, so it holds `<config>`/`<tools>` rather than being
-    built here."""
-    return [values.get(a, a) for a in argv]
+    """Fill a pinned flag list's placeholders, inside an element as well as
+    whole — `mcp__<server>__*` is one. The list is compared to the Go
+    declaration verbatim, so it holds `<config>`/`<tools>`/`<server>` rather
+    than being built here."""
+    out = []
+    for a in argv:
+        for key, value in values.items():
+            a = a.replace(key, value)
+        out.append(a)
+    return out
 
 
 def main(argv: list[str]) -> int:

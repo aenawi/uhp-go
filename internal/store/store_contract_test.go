@@ -785,6 +785,48 @@ func TestStoreListSessionTasks(t *testing.T) {
 	})
 }
 
+// ListUnfinishedTasks is how a process finds the turns the last one was running
+// when it stopped (TaskService.SettleInterrupted), so it must return exactly the
+// tasks still in_progress — across sessions — and none that settled, in either
+// engine. The SQLite one reads the status out of the JSON document, which is
+// the part a memory store cannot get wrong and a SQL query can.
+func TestStoreListUnfinishedTasks(t *testing.T) {
+	eachStore(t, func(t *testing.T, s service.Store) {
+		ctx := context.Background()
+		running := func(id, session string) *domain.Task {
+			task := sampleTask(id, session, storeEpoch)
+			task.Status = uhp.StatusInProgress
+			task.Error = nil
+			task.IncompleteDetails = nil
+			return task
+		}
+		mustCreate(t, s, running("resp_run_a", "sess_a"))
+		mustCreate(t, s, running("resp_run_b", "sess_b"))
+		mustCreate(t, s, sampleTask("resp_done", "sess_a", storeEpoch))
+		settled := running("resp_settled", "sess_c")
+		mustCreate(t, s, settled)
+		settled.Status = uhp.StatusCancelled
+		if err := s.UpdateTask(ctx, settled); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+
+		tasks, err := s.ListUnfinishedTasks(ctx)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		got := map[string]bool{}
+		for _, task := range tasks {
+			got[task.ID] = true
+			if task.Status != uhp.StatusInProgress {
+				t.Errorf("%s has status %q", task.ID, task.Status)
+			}
+		}
+		if len(got) != 2 || !got["resp_run_a"] || !got["resp_run_b"] {
+			t.Fatalf("unfinished = %v, want resp_run_a and resp_run_b", got)
+		}
+	})
+}
+
 func seed(t *testing.T, s service.Store, sess *domain.Session) {
 	t.Helper()
 	if err := s.CreateSession(context.Background(), sess); err != nil {

@@ -38,7 +38,12 @@ specification first:
   still becomes one, built from the status, so a caller has no second case to handle.
 - **`UHP-Version` is sent and the answer is checked.** Lifecycle §1 forbids a server
   serving a different version silently; a client that ignores the reply decodes one
-  version's shapes out of another's bytes.
+  version's shapes out of another's bytes. The client asks for `2026-10-19`, and a server
+  that refuses it with `unsupported_protocol_version` is asked once more for the newest
+  version it lists that these types decode — every published version since `2026-08-11` is
+  additive, so all of them are — which is what keeps `uhpc` working against a server that
+  has never heard of `2026-10-19`. Set `Client.Version` to ask for exactly one version and
+  be told when the server cannot serve it.
 - **Retries follow Errors §4 by class rather than by code**, so an unrecognised code is
   safe. `quota_exhausted` is the exception: it arrives as a 429 and means the opposite of
   "come back shortly".

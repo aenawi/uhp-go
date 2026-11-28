@@ -150,15 +150,24 @@ func TestTheServersIgnoredFieldsReplaceAClientsOwn(t *testing.T) {
 // implemented, a `declined` one does not leave it at all, and the compiler
 // notices neither. This is what notices.
 func TestTheDroppableListIsTheFieldsThisServerDoesNotRead(t *testing.T) {
-	want := []droppedField{
+	type entry struct {
+		name   string
+		status droppedStatus
+	}
+	want := []entry{
 		{"max_output_tokens", declined},
 		{"tools", declined},
 		{"include", declined},
+		{"branch", pending},
 	}
-	if !reflect.DeepEqual(droppableFields, want) {
+	got := make([]entry, 0, len(droppableFields))
+	for _, f := range droppableFields {
+		got = append(got, entry{f.name, f.status})
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("droppableFields = %v, want %v — if a field was implemented, it leaves this list "+
 			"and docs/conformance.md says so; if one was added, it joins it",
-			droppableFields, want)
+			got, want)
 	}
 	// Every name here is a property of the request schema, and a typo would
 	// name a field no client can send.
@@ -167,8 +176,8 @@ func TestTheDroppableListIsTheFieldsThisServerDoesNotRead(t *testing.T) {
 		"previous_response_id": true, "instructions": true, "store": true,
 		"timeout_seconds": true, "background": true, "max_step": true,
 	}
-	if len(read)+len(droppableFields) != 13 {
-		t.Errorf("%d read + %d dropped = %d, want the schema's 13 properties",
+	if len(read)+len(droppableFields) != 14 {
+		t.Errorf("%d read + %d dropped = %d, want the schema's 14 properties",
 			len(read), len(droppableFields), len(read)+len(droppableFields))
 	}
 	for _, field := range droppableFields {
@@ -183,10 +192,15 @@ func TestTheDroppableListIsTheFieldsThisServerDoesNotRead(t *testing.T) {
 // that was ever `pending` left the list by being implemented — which is exactly
 // what that status predicted.
 //
-// So this pins the absence rather than a member. A new `pending` entry is not
-// forbidden and would not be wrong; it would mean somebody has decided a field
-// is worth building, and it should arrive with an issue behind it rather than
-// by drifting in.
+// So this pins the pending set rather than leaving it open. A new `pending`
+// entry is not forbidden and would not be wrong; it would mean somebody has
+// decided a field is worth building, and it should arrive with a reason behind
+// it rather than by drifting in.
+//
+// `branch` arrived that way, with 2026-10-19: a request field for an optional
+// capability, session_branching, which this server reports false and has not
+// declined. docs/conformance.md lists it with the other optional capabilities
+// this server does not offer yet.
 func TestEveryDroppedFieldIsNowADecision(t *testing.T) {
 	var stillPending []string
 	for _, field := range droppableFields {
@@ -199,9 +213,9 @@ func TestEveryDroppedFieldIsNowADecision(t *testing.T) {
 				field.name, field.status)
 		}
 	}
-	if len(stillPending) != 0 {
-		t.Errorf("pending = %v, want none — `max_step` was the last one and ADR-0009 "+
-			"implemented it; a field arriving here needs an issue saying who is building it",
+	if !reflect.DeepEqual(stillPending, []string{"branch"}) {
+		t.Errorf("pending = %v, want [branch] — `max_step` left by being implemented (ADR-0009), "+
+			"and a field arriving here needs a reason recorded beside it",
 			stillPending)
 	}
 }
@@ -219,5 +233,54 @@ func TestABodyThatIsNotAnObjectIsRefused(t *testing.T) {
 	}
 	if _, ok := body["error"]; !ok {
 		t.Errorf("the refusal carries no error object: %v", body)
+	}
+}
+
+// Sessions §1.1 lets a server without session_branching ignore `branch` and
+// continue the original session, which this one does. A client that sent
+// `branch: true` anyway is told it was not honoured — the same answer every
+// other field this server knows and does not act on gets — and `false` or null,
+// which ask for the continuation this server performs anyway, are not named.
+func TestBranchIsNamedOnlyWhenItAsksForABranch(t *testing.T) {
+	srv := newTestServer()
+	got, present := ignoredIn(t, srv, `{"input":"hi","branch":true,"metadata":{"harness_id":"chrn_echo"}}`)
+	if !present || !reflect.DeepEqual(got, []string{"branch"}) {
+		t.Errorf("ignored_fields = %v (present %v), want [branch]", got, present)
+	}
+	for _, body := range []string{
+		`{"input":"hi","branch":false,"metadata":{"harness_id":"chrn_echo"}}`,
+		`{"input":"hi","branch":null,"metadata":{"harness_id":"chrn_echo"}}`,
+	} {
+		if got, present := ignoredIn(t, srv, body); present {
+			t.Errorf("ignored_fields = %v for %s, want absent", got, body)
+		}
+	}
+}
+
+// Tasks §3.3: a server that does not report `resume` SHOULD refuse a resume
+// item with 400 invalid_input rather than read it as an ordinary task, and an
+// input_response has nothing to answer on a server where no task ends on a
+// question. Both are refused naming why.
+func TestTheItemsOfCapabilitiesThisServerLacksAreRefused(t *testing.T) {
+	srv := newTestServer()
+	for item, word := range map[string]string{
+		`{"type":"resume","note":"carry on"}`:                                    "resume",
+		`{"type":"input_response","input_request_id":"inreq_1","answer":"left"}`: "input_requests",
+	} {
+		w := do(t, srv, "POST", "/v1/responses", strings.NewReader(
+			`{"input":[`+item+`],"previous_response_id":"resp_x","metadata":{"harness_id":"chrn_echo"}}`))
+		if w.Code != 400 {
+			t.Errorf("%s: status = %d, want 400: %s", item, w.Code, w.Body.String())
+			continue
+		}
+		var env struct {
+			Error struct{ Code, Message string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if env.Error.Code != "invalid_input" || !strings.Contains(env.Error.Message, word) {
+			t.Errorf("%s: error = %+v, want invalid_input naming %s", item, env.Error, word)
+		}
 	}
 }

@@ -11,6 +11,7 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/aenawi/uhp-go/uhp"
@@ -249,6 +250,68 @@ func (t *Task) AppendText(delta string) (outputIndex int, itemID string) {
 	}
 	t.Output = append(t.Output, item)
 	return len(t.Output) - 1, item.ID
+}
+
+// AppendToolCall records one tool call as a `function_call` item (Tasks §3.1)
+// and returns its index and the item.
+//
+// The item id is derived from the call's own id, so a replayed or re-read
+// response names it the same way. A base that gave no id gets one numbered
+// within the task; its result cannot be matched to it, which AppendToolResult
+// treats as a result with nothing to answer.
+func (t *Task) AppendToolCall(callID, name, arguments string) (int, uhp.OutputItem) {
+	if callID == "" {
+		n := 0
+		for _, it := range t.Output {
+			if it.Type == "function_call" {
+				n++
+			}
+		}
+		callID = fmt.Sprintf("call_%d", n+1)
+	}
+	if arguments == "" {
+		arguments = "{}"
+	}
+	item := uhp.OutputItem{
+		ID: "fc_" + callID, Type: "function_call", Status: "completed",
+		CallID: callID, Name: name, Arguments: arguments,
+	}
+	t.Output = append(t.Output, item)
+	return len(t.Output) - 1, item
+}
+
+// AppendToolResult records a call's result as a `function_call_output` item,
+// matched to its call by id, and reports false — appending nothing — when no
+// reported call has that id or the call already has its result.
+//
+// The refusal is the point. An adapter's parser is stateless, so it emits a
+// result for every call the base narrates, including calls it chose not to
+// report; a result published without its call would be an answer to nothing.
+func (t *Task) AppendToolResult(callID, output string) (int, uhp.OutputItem, bool) {
+	if callID == "" {
+		return -1, uhp.OutputItem{}, false
+	}
+	called := false
+	for _, it := range t.Output {
+		if it.CallID != callID {
+			continue
+		}
+		switch it.Type {
+		case "function_call":
+			called = true
+		case "function_call_output":
+			return -1, uhp.OutputItem{}, false
+		}
+	}
+	if !called {
+		return -1, uhp.OutputItem{}, false
+	}
+	item := uhp.OutputItem{
+		ID: "fco_" + callID, Type: "function_call_output", Status: "completed",
+		CallID: callID, Output: output,
+	}
+	t.Output = append(t.Output, item)
+	return len(t.Output) - 1, item, true
 }
 
 // MessageItem returns the assistant message item, if one exists.

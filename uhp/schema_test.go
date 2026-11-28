@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
+	"github.com/aenawi/uhp-go/internal/re2schema"
 	"github.com/aenawi/uhp-go/uhp"
 )
 
@@ -39,8 +41,16 @@ import (
 // See TestInlineSchemaObjectsValidate.
 func compileRef(t *testing.T, ref string) *jsonschema.Schema {
 	t.Helper()
+	// Adapted, not as vendored: 2026-10-19 gives a plugin's name a pattern
+	// with a lookahead, which Go's regexp cannot compile, and this validator
+	// compiles every pattern when it compiles the schema. See
+	// internal/re2schema for the swap and the test that it changes nothing.
+	schema, err := re2schema.Adapt(uhp.SchemaJSON)
+	if err != nil {
+		t.Fatalf("adapt vendored schema for RE2: %v", err)
+	}
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("uhp.json", strings.NewReader(uhp.SchemaJSON)); err != nil {
+	if err := c.AddResource("uhp.json", strings.NewReader(schema)); err != nil {
 		t.Fatalf("add vendored schema: %v", err)
 	}
 	sch, err := c.Compile("uhp.json" + ref)
@@ -111,14 +121,15 @@ func ptr[T any](v T) *T { return &v }
 func populated() map[string]any {
 	enabled := true
 
-	return map[string]any{
+	defs := map[string]any{
 		"Discovery": uhp.Discovery{
 			Object:           "uhp.discovery",
 			Protocol:         "uhp",
 			Versions:         []string{uhp.Version},
 			DefaultVersion:   uhp.Version,
 			ConformanceClass: "full",
-			Capabilities:     uhp.Capabilities{Streaming: true, Sessions: true},
+			Capabilities:     uhp.Capabilities{Streaming: true, Sessions: true, Plugins: true},
+			PluginSchemas:    []string{"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"},
 			Implementation:   &uhp.Implementation{Name: "uhp-go", Version: "1.2.3"},
 		},
 
@@ -126,6 +137,11 @@ func populated() map[string]any {
 			Streaming: true, Sessions: true, Cancellation: true,
 			FilesInput: true, FilesOutput: true, SessionListing: true,
 			HarnessManagement: true, SessionSharing: false, Idempotency: true,
+			// The nine 2026-09-12 through 2026-10-19 added, every one set, so a
+			// misspelt tag is a key the schema does not name.
+			HarnessRetirement: true, InputHistory: true, InputRequests: true,
+			Resume: true, SessionBranching: true, HarnessIdempotency: true,
+			Plugins: true, Environments: true, Memories: true,
 		},
 
 		"Harness": uhp.Harness{
@@ -135,6 +151,8 @@ func populated() map[string]any {
 			McpServers:    []uhp.McpServer{{Name: "docs", URL: "https://mcp.example/docs"}},
 			Skills:        []uhp.Skill{{Name: "review", Content: "# SKILL"}},
 			DisabledTools: []string{"WebSearch"},
+			Plugins:       []uhp.Plugin{{Name: "contract-review", Blob: "plg_9f2c"}},
+			Environment:   "henv_7c1d",
 			MaxStep:       ptr(40), TimeoutSeconds: ptr(600),
 			CreatedAt: 1786400000000, // milliseconds, unlike Response.CreatedAt
 		},
@@ -163,6 +181,8 @@ func populated() map[string]any {
 			McpServers:    []uhp.McpServer{{Name: "docs", URL: "https://mcp.example/docs"}},
 			Skills:        []uhp.Skill{{Name: "review"}},
 			DisabledTools: []string{"WebSearch"},
+			Plugins:       []uhp.Plugin{{Name: "contract-review", Blob: "plg_9f2c"}},
+			Environment:   "henv_7c1d",
 			MaxStep:       ptr(40), TimeoutSeconds: ptr(600),
 		},
 
@@ -199,6 +219,7 @@ func populated() map[string]any {
 			},
 			Stream:             true,
 			PreviousResponseID: ptr("resp_a1b2c3"),
+			Branch:             true,
 			Instructions:       "cite line numbers",
 			Store:              ptr(false),
 			MaxOutputTokens:    ptr(4096),
@@ -215,7 +236,7 @@ func populated() map[string]any {
 			Status:    uhp.StatusCompleted,
 			Error:     nil,
 			IncompleteDetails: map[string]any{
-				"reason": "max_step",
+				"reason": uhp.ReasonMaxSteps,
 			},
 			PreviousResponseID: ptr("resp_000000"),
 			Model:              "claude-opus-5",
@@ -240,6 +261,12 @@ func populated() map[string]any {
 			CallID:  "call_1", Name: "read_file",
 			Arguments: `{"path":"README.md"}`,
 			Output:    "…",
+			// An input_request's fields, on the same item: no real item carries
+			// both, and the schema does not forbid it, so one value proves every
+			// tag.
+			Kind: "choice", Prompt: "Which invoice?",
+			Options:   []uhp.InputRequestOption{{ID: "left", Label: "Top toolbar"}},
+			ExpiresAt: 1786400900,
 		},
 
 		"ContentPart": uhp.ContentPart{
@@ -268,6 +295,10 @@ func populated() map[string]any {
 			HarnessID: "chrn_08dae611630d467ab3e67ed792570ae5",
 			Title:     "Summarise README.md", Status: "completed",
 			CreatedAt: 1786400000, UpdatedAt: 1786400240,
+			Environment: "henv_7c1d",
+			BranchedFrom: &uhp.SessionBranch{
+				ResponseID: "resp_000000", SessionID: "sess_0001", Turn: 1,
+			},
 		},
 
 		"SessionList": uhp.SessionList{
@@ -324,7 +355,9 @@ func populated() map[string]any {
 				ID: "file_c0ffee", Object: "file", ContainerID: "cntr_a1b2c3",
 				Filename: "notes.md", Bytes: 128, CreatedAt: 1786400240,
 			}},
-			CreatedAt: 1786400240,
+			CreatedAt:   1786400240,
+			CompletedAt: ptr(int64(1786400300)),
+			Imported:    true,
 			// The deprecated trio is populated too: they are still on the wire
 			// for one release, and `additionalProperties: true` means a wrong
 			// tag on one of them would otherwise be invisible here.
@@ -337,12 +370,29 @@ func populated() map[string]any {
 			URL: "/v1/shares/shr_e5467da8", CreatedAt: 1786400240,
 		},
 
+		// The six objects of 2026-10-19 that belong to no optional chapter.
+		"InputResponse": uhp.InputResponse{
+			Type: "input_response", InputRequestID: "inreq_7c1d", Answer: "left",
+		},
+		"Resume": uhp.Resume{Type: "resume", Note: "carry on, but skip the tests"},
+		"InterruptedDetail": uhp.InterruptedDetail{
+			Reason: uhp.ReasonInterrupted, Workspace: uhp.WorkspaceCheckpoint,
+			EffectsMayRepeat: ptr(true),
+		},
+		"Deleted":    uhp.Deleted{ID: "resp_a1b2c3", Deleted: true},
+		"FileList":   uhp.FileList{Files: []uhp.SkillFile{{Path: "SKILL.md", Content: "# Review"}}},
+		"FreeObject": uhp.FreeObject{"anything": []any{1, "two"}},
+
 		// ResponseStatus is a bare string in the schema, not an object. Every
 		// constant is checked rather than one of them: the enum is the whole
 		// content of this definition, so a typo in any single constant is the
 		// only way this type can be wrong.
 		"ResponseStatus": uhp.StatusCompleted,
 	}
+	// The objects of the three optional chapters and of the Bases section,
+	// which 2026-09-12 through 2026-10-19 added: see schema_chapters_test.go.
+	maps.Copy(defs, populatedChapters())
+	return defs
 }
 
 func TestPublicTypesValidateAgainstSchema(t *testing.T) {
@@ -498,7 +548,7 @@ func TestEveryDefinitionIsCovered(t *testing.T) {
 
 	// The count is asserted outright, so that a schema swapped for one with a
 	// different object set is a failure rather than a quiet change of scope.
-	const wantDefs = 25
+	const wantDefs = 99
 	if len(doc.Defs) != wantDefs {
 		t.Errorf("vendored schema defines %d objects, want %d", len(doc.Defs), wantDefs)
 	}
@@ -565,6 +615,22 @@ var inlineSchemaObjects = map[string]inlineObject{
 		// Both fields are required here, so dropping either json tag is a
 		// document this rejects.
 		invalid: `{"default": "claude-opus-5"}`,
+	},
+	"InputRequestOption": {
+		ref:   "#/$defs/OutputItem/properties/options/items",
+		value: uhp.InputRequestOption{ID: "left", Label: "Top toolbar"},
+		// Both are required, so an option without a label is refused.
+		invalid: `{"id": "left"}`,
+	},
+	"SessionBranch": {
+		ref: "#/$defs/Session/properties/branched_from",
+		value: uhp.SessionBranch{
+			ResponseID: "resp_000000", SessionID: "sess_0001", Turn: 2,
+		},
+		// Closed (additionalProperties: false) as well as requiring both ids,
+		// so a misspelt tag on any of the three fields is a rejection. Turn's
+		// minimum of 1 is the other thing it says.
+		invalid: `{"response_id": "resp_000000", "session_id": "sess_0001", "turn": 0}`,
 	},
 }
 

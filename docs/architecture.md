@@ -5,7 +5,7 @@ How the tree is laid out, and the handful of decisions that shape it.
 Layered, dependency-inverted design (Clean/Hexagonal architecture):
 
 ```
-uhp/                       the protocol: all 23 objects of UHP 2026-08-11, an SSE event decoder,
+uhp/                       the protocol: all 99 objects of UHP 2026-10-19, an SSE event decoder,
                            a client (uhp.Client) and a vendored copy of the schema. Imports only
                            the standard library; this repository consumes it like any client
 uhp/uhpgo/                 what this server adds to UHP, kept out of uhp so the boundary
@@ -27,6 +27,8 @@ internal/store/            service.Store and service.HarnessStore implementation
 internal/transport/http/   UHP wire format: discovery, tasks, streaming (SSE), cancellation,
                            input items, artifact listing and download
 internal/config/           environment-variable configuration loader
+internal/re2schema/        test support: the vendored schema with its one lookahead pattern
+                           swapped for an RE2 equivalent, so Go's validator can compile it
 ```
 
 ### Design notes

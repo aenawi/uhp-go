@@ -10,12 +10,17 @@ import _ "embed"
 // carried so that the claim "these types match the schema" is checkable rather
 // than asserted, by this repository's own tests and by anyone else's.
 //
-// The file is byte-identical to protocol/schema/uhp-2026-08-11.schema.json at
-// harnessrouter `08d61ea145d6b78c433f6910547c1e7ee293c948`, which is the commit
-// this copy must be re-read against when it is refreshed. The pin moved from
-// `1176d9a5` on 2026-09-01 by re-reading rather than by assumption: the two
-// revisions differ only in the conformance suite, and the schema files compared
-// equal byte for byte (#107).
+// The file is byte-identical to protocol/schema/uhp-2026-10-19.schema.json at
+// harnessrouter `22077576ad40abc824c3350af5340d100380d506` (tag `v0.41.29`),
+// which is the commit this copy must be re-read against when it is refreshed.
+//
+// It replaced the `2026-08-11` copy on 2026-11-28, when upstream had published
+// four versions past it. Each of them is additive to the one before, except one
+// rule of `2026-10-19` that only a server reporting `harness_retirement` can
+// reach, so this one schema describes every object this server answers with,
+// whichever of the five versions a request names. The `2026-08-11` file was
+// still byte-identical to upstream's on the day it was dropped; what was stale
+// was not the copy but the version.
 //
 // # It does go stale within a version
 //
@@ -36,5 +41,5 @@ import _ "embed"
 // package validate against whatever this file says, so a stale copy makes them
 // agree with the past. Re-read it when the specification repository moves.
 //
-//go:embed schema/uhp-2026-08-11.schema.json
+//go:embed schema/uhp-2026-10-19.schema.json
 var SchemaJSON string

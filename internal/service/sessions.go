@@ -77,6 +77,9 @@ func (s *TaskService) SessionTurns(ctx context.Context, id string) ([]uhp.TurnIt
 			Assistant: answer,
 			Files:     turnFiles(t.Artifacts),
 			CreatedAt: t.CreatedAt,
+			// Sessions §3 since 2026-10-19: when the turn ended, null while it
+			// runs. See turnCompletedAt for why the last write is the end.
+			CompletedAt: turnCompletedAt(t),
 
 			// The pre-#53 spellings, answered alongside the specified ones
 			// for one release. See [uhp.TurnItem].
@@ -86,6 +89,24 @@ func (s *TaskService) SessionTurns(ctx context.Context, id string) ([]uhp.TurnIt
 		})
 	}
 	return turns, nil
+}
+
+// turnCompletedAt is when a turn ended, in Unix seconds, or nil while it is
+// still running or when this server cannot say.
+//
+// A task records no completion time of its own, and needs none: the last write
+// to a task is the one that made it terminal, because Lifecycle §3 forbids
+// leaving a terminal state and nothing here writes a terminal task again —
+// applyUpdate returns before touching one, and a cancel of a finished task
+// changes nothing. So UpdatedAt on a terminal task is when it finished. A zero
+// UpdatedAt is a record written before the field existed, and the honest
+// answer for it is the null §3 allows for "the server does not know".
+func turnCompletedAt(t *domain.Task) *int64 {
+	if !isTerminalStatus(t.Status) || t.UpdatedAt.IsZero() {
+		return nil
+	}
+	at := t.UpdatedAt.Unix()
+	return &at
 }
 
 // turnFiles renders a task's artifacts as the schema's file object, for the

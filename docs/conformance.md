@@ -6,6 +6,150 @@ what this server scores, how to reproduce it, and what the remaining gap is.
 ## Current result
 
 ```
+68/111 full · 0 failed · 43 not claimed · 0 other skips · 0 errored
+CONFORMANT WITH SKIPS — UHP 2026-10-19 (full) · gate: ok
+```
+
+Measured 2026-11-28 by `make conformance-gate` at `UHP_CLASS=full` against suite
+`2026.10.19.post11`, pinned at harnessrouter `22077576ad40abc824c3350af5340d100380d506` — the
+commit tag `v0.41.29` names, and `main` on that day — with `--harness-id` naming the
+`claude-code` harness (default model `claude-sonnet-5`) and **no `--model`**, on a server started
+with `UHP_WORKSPACE`, a harness store and `UHP_SESSION_SHARING=1`, which answered
+`conformance_class: full` and `default_version: 2026-10-19`. Per class: **41/41 core**, **9/9
+extended**, **18/18 full** of the full checks a server without the optional capabilities is
+measured on. The gate's own line:
+
+```
+conformance gate ok — 68/111 passed, 43 not claimed, 0 other skips · class full · suite 2026.10.19.post11 @ 22077576ad40
+```
+
+Every skip is one of the optional series this server declines in the open — P-01…P-11,
+EN-01…EN-09, ME-01…ME-13, B-01…B-06, T-13, T-14, T-15 and F-10 — which the gate accepts as not
+claimed and the suite, correctly about itself, counts as unverified; see
+[What "not claimed" means](#what-not-claimed-means). Nothing else skipped: X-06 and X-07 passed
+on a real artifact (11 bytes of `text/plain`), T-03 read `model=claude-opus-5-5` off a task that
+named none, and T-12 read:
+
+```
+T-12  pass  incomplete after 1 round(s): max_steps
+```
+
+The four checks new since the previous run all pass:
+
+| Check | Class | What it asks | Result |
+| --- | --- | --- | --- |
+| T-11 | core | A background task read mid-turn says `in_progress` | pass — "read back as in_progress" |
+| X-09 | extended | A file uploaded through `POST /v1/files` is accepted, and a task can name it by `file_id` | pass — "uploaded, referenced by id, and the harness echoed the token" |
+| F-09 | full | Deleting a harness keeps its sessions | pass — the session still read after its harness was deleted |
+| T-12 | full | `max_step: 1` on a task that needs three tool calls ends `incomplete` | pass — after one answered round, with reason `max_steps` |
+
+### The run before the fix, which is the half that proves T-12 works
+
+The same command, same suite, same harness, same machine, half an hour earlier, on the branch
+before the fix:
+
+```
+67/111 passed · 0 failed · 44 skipped · 0 errored
+conformance gate FAILED — not verified (a skip is never a pass): T-12
+T-12  SKIP  the fixture's tool uhp_steps was never called, so no work was cut at the
+            budget and nothing was measured.
+```
+
+The step budget worked in that run — the task T-12 sent ended `incomplete` with
+`reason: "max_steps"` — and the check could not see it, for three reasons, every one of them
+this server's:
+
+1. **No tool call was ever reported.** T-12 counts rounds from the response's own
+   `function_call` and `function_call_output` items, and this server had never emitted either:
+   it counted a turn's calls to enforce `max_step` and kept none of them, on the theory that the
+   schema lacked the vocabulary. It does not — Tasks §3.1 defines both items. On `claude-code`
+   each call is now a `function_call` item and its result a `function_call_output`.
+2. **The configured MCP server's tools were refused.** In `-p` mode Claude Code needs a
+   permission decision for every tool, and uhpd granted none, so a harness's MCP server
+   connected and every call to it was refused — unless the host's own settings happened to allow
+   it. The delivery probe had always granted its server as "scaffolding", which is why it never
+   saw this. The harness's configured servers are now granted, and nothing else is.
+3. **Claude Code's tool loader spent the budget.** It loads a deferred MCP tool with a call to
+   `ToolSearch` before the agent can use it, and that call was counted as the one step
+   `max_step: 1` allows. It is not a step any more, and not reported either: it is the CLI paging
+   in a schema, not the agent doing work (ADR-0009, amended).
+
+That is the shape #101 had: the check watched failing for a reason it names, the reason fixed,
+the check passing — with the difference that this time the budget was never wrong, and what T-12
+found was a feature (tool calls on the response) and a defect (MCP tools unusable in `-p` mode)
+that no earlier check could see. Neither is visible in a run that only asks for text.
+
+### The prediction, and where it missed
+
+Written down before the first run, as #102 did: **68 passed, 0 failed, 43 not claimed.** It was
+right about 110 of the 111 checks and wrong about T-12 on the first run, for the reasons above —
+the prediction read the step budget and not what T-12 reads the step budget *from*. The second
+run made it right.
+
+### The order this was done in
+
+The pin moved before the gate ran, which is the order this file says not to use, because the
+pin it replaced no longer existed: upstream had rewritten `ae233fd` out of its history again,
+`v0.15.5` now names a different commit, and `make conformance-drift` reported the pin
+`diverged`, so the gate could not have been run at the old pin either. The 74 checks that start
+no agent task were run first at the new pin (28 passed, 0 failed); both full gates above followed
+the same day.
+
+To repeat it:
+
+```bash
+UHP_API_KEYS=devkey UHP_WORKSPACE=/tmp/uhp-workspace UHP_SESSION_SHARING=1 ./bin/uhpd &
+UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=68 make conformance-gate
+```
+
+### What "not claimed" means
+
+Since suite `2026.9.12` the suite carries series for capabilities the specification makes
+optional at every class: plugins, environments, memories, session branching, questions for the
+person (`input_requests`), `resume`, and an idempotent harness create. On a server that reports
+one false, its series has nothing to measure and skips. The suite's own verdict on such a run is
+strict and correct about itself — `conformant: false`, `conformant_with_skips: true`,
+`highest_class_passed: extended` — because a skip is never a pass.
+
+`scripts/check-conformance.py` used to refuse every skip, which would make this gate red until
+all seven capabilities were built. It now accepts a skip as **not claimed** only when the check
+belongs to one of those series (`OPTIONAL_SERIES`, kept by hand against the pinned suite) and
+the measured server's own discovery document reports that capability `false`; `make
+conformance-gate` fetches the document from the server it just measured. Every other skip is
+refused as before: a capability reported true must be measured, and X-07 skipping because the
+agent wrote no file is still a run to repeat — and so was T-12, which is why the first run above
+was refused. The floor counts passes, so `full` is defended at 68, and the gate prints the 43 by
+capability. Read the two verdicts together: the suite says
+which checks ran, the gate says which of the rest this server declined in the open.
+[ADR-0011](adr/0011-every-published-version-from-one-code-path.md) records the decision.
+
+### What moved upstream, and what it took here
+
+Four protocol versions were published after `2026-08-11` — `2026-09-12`, `2026-09-28`,
+`2026-10-04` and `2026-10-19` — each additive to the one before, except one rule of
+`2026-10-19` that only a server reporting `harness_retirement` can reach. The suite went from 64
+checks to 111 and now validates every object against the `2026-10-19` schema, whatever version
+a server serves. Reading them against this server found these, and each is fixed on the branch
+that moved the pin:
+
+| Upstream | What it found here |
+| --- | --- |
+| Lifecycle §3 names the `incomplete` reasons: `max_steps`, `timeout`, `input_required` | The step budget reported `max_step`. Now `max_steps` (ADR-0009, amended) |
+| Lifecycle §3: a turn the server cut short is `failed`, `error.detail.reason: "interrupted"` | A task running when the process stopped read `in_progress` for ever, and a later cancel called it `cancelled`. Settled at boot now — [docs/operations.md](operations.md#when-the-server-restarts-mid-task) |
+| Lifecycle §2: every capability reported, false included | Nine new capabilities, all `false` here, now reported explicitly |
+| Harnesses §5.1: refuse an unknown field and a default model the base does not run, with `422`; a harness read and sent back saves | Unknown fields were ignored behind a `200`, and a read harness sent back lost every camelCase field. Fixed, for requests on `2026-10-19`; earlier versions keep their own answers |
+| Errors §3: `model_not_available` for a harness write, apart from the task's `model_unavailable` | The right refusal, under the task's code. Now the harness write's own code on `2026-10-19` |
+| Sessions §3: each turn SHOULD carry `completed_at` | Not answered. Now answered, `null` while the turn runs |
+| Tasks §3.3: a server without `resume` SHOULD refuse a `resume` item | Already refused as an unknown item type; the message now names the capability |
+| The schema went from 25 objects to 99, and one pattern uses a lookahead | `uhp` models all 99 (ADR-0002, amended); `internal/re2schema` lets Go's validator compile the schema |
+| Errors §3 gained 29 codes | All 29 are in `uhp/error.go`; this server emits one of them, `model_not_available` |
+
+Nothing else in the four versions applies to a server that does not offer the optional
+capabilities, and this one serves all five versions from one code path, `2026-10-19` by default.
+
+## Previous result: 64/64 at a pin that no longer exists
+
+```
 64/64 full · 0 failed · 0 skipped · 0 errored
 CONFORMANT — UHP 2026-08-11 (full)
 ```
@@ -343,7 +487,9 @@ than a missing feature.
 already running and refuses a result worse than the one recorded above. What it refuses is
 in `scripts/check-conformance.py`, which reads the JSON report rather than the suite's exit
 code — because that code is zero when checks are skipped. It rejects three things: a failure
-or error, *any* skip, and a pass count below `CONFORMANCE_FLOOR` in the Makefile. The last
+or error, any skip other than an optional series the server reports false (see
+[What "not claimed" means](#what-not-claimed-means)), and a pass count below
+`CONFORMANCE_FLOOR` in the Makefile. The last
 one is what stops the denominator shrinking quietly — "0 failed" over 12 checks is not the
 result that "0 failed" over 37 checks was.
 
@@ -386,7 +532,7 @@ reproduce.
 
 ```bash
 git clone --filter=blob:none https://github.com/HarnessRouter/harnessrouter suite
-git -C suite checkout --quiet 08d61ea145d6b78c433f6910547c1e7ee293c948
+git -C suite checkout --quiet 22077576ad40abc824c3350af5340d100380d506
 pip install -e suite/protocol/conformance
 ```
 
@@ -593,6 +739,8 @@ cannot reach.
 | Turn items carry `id` (#101), and the score re-measured against a suite grown to 62 (#102) | **62/62, full 62/62** | X-04 stopped probing and started asserting |
 | `R-08` lands upstream (harnessrouter#55), from this repository (#107) | **63/63, full 63/63** | the one sentence of §5 the R-series' retry was hiding |
 | Sessions §6 names `DELETE /v1/sessions/{id}` (harnessrouter `v0.15.5`); the drift check reported the pin `diverged` | **64/64, full 64/64** | F-08 seen failing at 405 on `main`, then passing with the handler under both paths |
+| Four protocol versions upstream, suite 64 → 111; the pin `diverged` again; serve `2026-10-19` (ADR-0011) | 67/111, T-12 skipped; the gate refused it | T-11, X-09, F-09 new and passing; T-12 could not see tool calls this server never reported |
+| Tool calls reported as output items on `claude-code`; its MCP servers granted; `ToolSearch` not a step | **68/111, full 18/18, 43 not claimed — gate ok** | T-12, "incomplete after 1 round(s): max_steps" |
 
 The #42 re-measure is the largest single jump in this table, and none of it was new work. Ten
 checks moved because the code that satisfies them had been sitting there unmeasured since
@@ -607,6 +755,21 @@ not pick a harness and every task, stream, session and cancellation check skippe
 Fixing that one envelope is what made three steps of prior work measurable.
 
 ## The remaining gap
+
+**Four of the five bases do not report their tool calls yet.** `claude-code` reports each call
+as a `function_call` item and its result as a `function_call_output`; `codex`, `grok-cli`,
+`opencode` and `pi` count their calls for `max_step` and report none, because their parsers read
+a call's edge and nothing more, and each needs a capture of its own before it reads more. T-12
+measures only the harness the gate names, so a green run says nothing about those four.
+
+**The optional capabilities of `2026-09-12` through `2026-10-19` are not implemented.** Plugins,
+Environments and Memories are whole chapters; session branching, questions for the person,
+`resume`, imported history, an idempotent harness create and harness retirement are
+capabilities inside chapters this server does implement. Each is optional at every class, each
+is reported `false`, and the `uhp` package models every object they define, so a Go client of
+another server can use them. They are features still open, not conditions of being current —
+43 of the suite's checks, every one not claimed rather than failed. `GET /v1/bases` and
+`If-Match` on a harness update are MAYs this server does not serve either.
 
 **The score below has not been re-measured since #51, #52, #53, #59 and #62 landed.** Those
 changes add two endpoints, change the answer to a request the suite always makes (a task
@@ -813,6 +976,15 @@ this is the table that says which:
 | `provider_error` | adapter failures are all reported as `harness_error` | adapters distinguish an upstream refusal |
 | `preview_failed` | `/pdf` always answers `501 preview_unavailable`; no conversion is attempted | conversion is implemented |
 
+Twenty-eight more joined the list with `2026-10-19`, and are unreachable for one reason
+between them: they answer features this server does not have. Twenty-six belong to
+capabilities it reports false — plugins, environments, memories, branching, questions,
+resume, an idempotent harness create and harness retirement — and two to MAYs it does not
+serve: `precondition_failed`, for `If-Match` on a harness update, and `header_not_allowed`,
+for header declarations on a harness, which Errors §3 names and no other chapter of
+`2026-10-19` defines. The twenty-ninth new code, `model_not_available`, is reachable: it is
+what a harness write on `2026-10-19` answers for a default model its base does not run.
+
 Most of these are not defects — `rate_limited` and `quota_exhausted` are not MUSTs, and
 `preview_failed` is the honest answer for a server that does not convert. What was wrong
 was that nothing said so, which left a client author writing a `switch` over `uhp.Code*`
@@ -993,7 +1165,7 @@ run.
 
 **The schema test and the suite measure different things, and neither substitutes.**
 `uhp/schema_test.go` marshals every public type and validates it against a vendored copy of
-`uhp-2026-08-11.schema.json` — the twenty-three objects, plus a check that no object in the
+`uhp-2026-10-19.schema.json` — the ninety-nine objects, plus a check that no object in the
 schema is missing a Go type. It is free, deterministic, and part of `go test ./...`, so it
 runs on every push where the suite runs on a maintainer's machine and costs real tokens.
 
@@ -1150,11 +1322,12 @@ property of the configuration rather than a line someone remembered not to edit.
 Capabilities a deployment does not offer stay reported as `false` rather than omitted — see
 [UHP surface implemented](api.md).
 
-A skip is counted as a failure here, not as a pass.
+A skip is counted as a failure here, not as a pass — except a check of an optional series
+whose capability the server reports false, which is counted as not claimed.
 
 That score is defended by a maintainer running `make conformance-gate` before a merge, not
-by CI. The gate points the suite at a running `uhpd` and refuses a failure, *any* skip, or a
-pass count below the recorded one — but it runs on a person's machine, because the suite
+by CI. The gate points the suite at a running `uhpd` and refuses a failure, any skip outside
+those series, or a pass count below the recorded one — but it runs on a person's machine, because the suite
 starts real agent tasks against a real CLI and costs real tokens. GitHub withholds secrets
 from a fork's pull request anyway, so a remote job could never have measured a contribution.
 CI keeps the free checks: compilation, tests, and an image build.

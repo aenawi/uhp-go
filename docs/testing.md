@@ -28,8 +28,11 @@ the published `uhp.Client`: the same code an external consumer imports, not a te
 client that would prove nothing about what ships.
 
 `go test ./...` includes `uhp/schema_test.go`, which marshals every published type and
-validates it against the vendored copy of `uhp-2026-08-11.schema.json` — and fails if the
-schema defines an object no Go type mirrors. It is the only thing in the repository that
+validates it against the vendored copy of `uhp-2026-10-19.schema.json` — and fails if the
+schema defines an object no Go type mirrors. One of that schema's patterns uses a lookahead
+Go's regexp cannot compile, so the tests compile a copy with that pattern swapped for an
+equivalent one; `internal/re2schema` holds the swap and the test that it accepts exactly the
+same strings. It is the only thing in the repository that
 checks the types against the specification rather than against each other, and it is free.
 It does not overlap with the conformance gate below: that one proves *this server*
 conformant end to end and never looks at the Go types, so neither would catch what the other
