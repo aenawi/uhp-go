@@ -141,6 +141,13 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 // loopback address, where the demo is served over plain HTTP and nothing
 // leaves the machine.
 //
+// The exception is needed, not merely convenient. Not every browser keeps a
+// Secure cookie that arrived over plain HTTP from a loopback address. Measured
+// on 2026-11-28 with Playwright's three engines: Chromium kept one from both
+// 127.0.0.1 and localhost, Firefox from 127.0.0.1 only, and WebKit, which is
+// Safari's, from neither. With the flag always on, signing in to the demo
+// would silently fail in Safari.
+//
 // It is decided from the address the page was opened on, not from whether
 // this request arrived over TLS. A real deployment usually sits behind a proxy
 // that ends TLS and talks plain HTTP to codepilot, and r.TLS would leave the
