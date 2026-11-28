@@ -1,0 +1,24 @@
+id,subject,body
+T-1001,Charged twice for November,"I see two charges of $12.00 on my card for the same month. Can you refund one of them?"
+T-1002,PDF export cuts off wide tables,"When I export a note with a table wider than the page, the right-hand columns are missing from the PDF."
+T-1003,Dark mode for the editor,Any plans for a dark theme? I write mostly at night and the white editor is hard on the eyes.
+T-1004,Can't log in after a password reset,"I reset my password and got the confirmation email, but the login page says ""invalid credentials"" with the new one."
+T-1005,Switch from monthly to yearly,"How do I move my plan to yearly billing, and do I get credit for the rest of this month?"
+T-1006,Shortcut to duplicate a line,My other editor duplicates the current line with Shift+Alt+Down. It would save me a lot of time here too.
+T-1007,Sync stuck at 99%,"Since this morning the desktop app shows ""Syncing... 99%"" and never finishes. Restarting did not help."
+T-1008,Invoices need our VAT number,Our accounting team needs our VAT number on every invoice. Where can I add it?
+T-1009,Export every note as Markdown,"I'd like a one-click export of my whole workspace as Markdown files, one per note."
+T-1010,Images disappear after editing,"Steps:
+1. Paste an image into a note and save.
+2. Close the note and open it again.
+The image is gone and there is an empty box where it was."
+T-1011,Refund for unused seats,We removed three seats halfway through the billing period. Will we be refunded for the unused time?
+T-1012,Calendar view for tasks,"A calendar view for notes with due dates, please. A monthly grid would be perfect."
+T-1013,App closes when opening settings,"On my Android phone, tapping Settings closes the app straight away. Reinstalling didn't fix it."
+T-1014,Card declined but plan still active?,"My card was declined at renewal yesterday, but I can still use everything. Will I lose access?"
+T-1015,Search ignores accents,"Searching for ""cafe"" doesn't find notes that contain ""café""."
+T-1016,View-only shared folders,I want to share a folder with a client so they can read it but not edit it. Is that possible?
+T-1017,Wrong currency on my receipt,"I'm billed in euros, but the receipt email shows the amount in dollars."
+T-1018,Offline mode on mobile,"On a plane, the mobile app won't open notes I haven't opened recently. Could it keep everything available offline?"
+T-1019,Student discount,Do you offer a discount for students? I have a university email address.
+T-1020,Undo removes too much,"Pressing Ctrl+Z once undoes the last several minutes of typing, not just the last word."
