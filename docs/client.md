@@ -107,6 +107,16 @@ Four things worth knowing before you depend on it:
 
   Against a server that sends none of them the additions decode as zero values, so the call
   stays portable even though the extra fields are not.
+
+  `Stream.NextInto` does the same for events. A harness feed carries every task on the
+  harness at once, and this server adds `response_id` and `session_id` to each event so they
+  can be told apart:
+
+  ```go
+  var ev uhpgo.Event // uhp.Event plus the task it belongs to
+  _, err := feed.NextInto(&ev)
+  ```
+
 - **Use keyed struct literals.** UHP permits adding response fields within a published
   version and these types will follow; `uhp.Response{a, b, c}` stops compiling when one
   arrives, and `uhp.Response{ID: …}` does not.

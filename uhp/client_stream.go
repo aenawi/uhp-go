@@ -26,6 +26,14 @@ type Stream struct {
 	// "sequence_number MUST start at 0 and increase by exactly 1 per event."
 	next int
 
+	// anchored reports whether next is known before the first event arrives.
+	// It is for every stream but one: a harness feed opened with no resume
+	// point, which starts wherever the server's window does. A feed that has
+	// evicted anything has no event zero left to start at, so its first event
+	// sets next instead of being checked against it, and every event after
+	// that is checked as usual.
+	anchored bool
+
 	// resumeFrom is where a reconnection would restart, which is one past the
 	// last event actually delivered.
 	resumeFrom int
@@ -62,11 +70,46 @@ func (s *Stream) Next() (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
+	if !s.anchored && ev.SequenceNumber >= 0 {
+		s.next = ev.SequenceNumber
+	}
+	s.anchored = true
 	if ev.SequenceNumber != s.next {
 		return Event{}, &GapError{Expected: s.next, Got: ev.SequenceNumber}
 	}
 	s.next = ev.SequenceNumber + 1
 	s.resumeFrom = s.next
+	return ev, nil
+}
+
+// NextInto is [Stream.Next] for an event a server extends. It returns the next
+// event exactly as Next does, sequence check and all, and decodes the same frame
+// into out as well: a pointer to a type that embeds [Event] and adds the fields
+// a particular server sends.
+//
+// It exists for the reason [Client.GetHarnessInto] does. Every object in the
+// schema permits additional properties, and [Event] has no home for ones it does
+// not define. The case that needs it is a harness feed ([Client.StreamHarness]),
+// which multiplexes every task on a harness: an output_text delta names an item,
+// not a response, so the fields a server adds to say which task an event came
+// from are the only way to tell two tasks' text apart.
+//
+//	var ev uhpgo.Event // uhp.Event plus the task this event belongs to
+//	if _, err := s.NextInto(&ev); err != nil { … }
+//
+// The returned [Event] is the protocol's half, and what to read the type and the
+// sequence number from: Next fills an absent `type` from the SSE `event:` line,
+// and out is decoded from the frame as it arrived. A frame that is an event but
+// does not fit out is reported as a [*FrameError] together with the event, and
+// the stream has moved past it.
+func (s *Stream) NextInto(out any) (Event, error) {
+	ev, err := s.Next()
+	if err != nil {
+		return Event{}, err
+	}
+	if err := json.Unmarshal(s.dec.data, out); err != nil {
+		return ev, &FrameError{Data: string(s.dec.data), Err: err}
+	}
 	return ev, nil
 }
 
@@ -112,7 +155,7 @@ func (c *Client) Stream(
 	if idempotencyKey != "" {
 		header.Set("Idempotency-Key", idempotencyKey)
 	}
-	return c.openEventStream(ctx, "/v1/responses", header, bytes.NewReader(body), 0)
+	return c.openEventStream(ctx, "/v1/responses", header, bytes.NewReader(body), 0, true)
 }
 
 // ResumeStream reopens a task's stream that dropped, starting after the last
@@ -145,7 +188,7 @@ func (c *Client) ResumeStream(
 		"Idempotency-Key": []string{idempotencyKey},
 	}
 	setLastEventID(header, from)
-	return c.openEventStream(ctx, "/v1/responses", header, bytes.NewReader(body), from)
+	return c.openEventStream(ctx, "/v1/responses", header, bytes.NewReader(body), from, true)
 }
 
 // StreamHarness opens GET /v1/harnesses/{id}/events: every task running on one
@@ -155,6 +198,11 @@ func (c *Client) ResumeStream(
 // a dashboard, a second process, a page reloaded after the POST returned.
 // `from` is where to start; zero is the beginning of what the server retains.
 //
+// That beginning need not be event zero. A feed that has evicted anything
+// starts at the oldest event it still holds, so a stream opened from zero takes
+// its numbering from its first event and checks every one after it. A stream
+// opened from n must start at exactly n.
+//
 // A harness feed is bounded where a task's own stream is not, so a resume point
 // the server has evicted is refused rather than served from wherever it happens
 // to still hold. Reconnect from zero when that happens.
@@ -162,7 +210,7 @@ func (c *Client) StreamHarness(ctx context.Context, harnessID string, from int) 
 	header := http.Header{}
 	setLastEventID(header, from)
 	return c.openEventStream(ctx,
-		"/v1/harnesses/"+url.PathEscape(harnessID)+"/events", header, nil, from)
+		"/v1/harnesses/"+url.PathEscape(harnessID)+"/events", header, nil, from, from > 0)
 }
 
 // setLastEventID writes the resume header, which names the last event *seen*
@@ -179,9 +227,10 @@ func setLastEventID(header http.Header, from int) {
 	header.Set("Last-Event-ID", strconv.Itoa(from-1))
 }
 
-// openEventStream issues the request and wraps the body in a decoder.
+// openEventStream issues the request and wraps the body in a decoder. anchored
+// says whether the first event must be number `from` (see [Stream]).
 func (c *Client) openEventStream(
-	ctx context.Context, endpoint string, header http.Header, body io.Reader, from int,
+	ctx context.Context, endpoint string, header http.Header, body io.Reader, from int, anchored bool,
 ) (*Stream, error) {
 	if header == nil {
 		header = http.Header{}
@@ -201,6 +250,7 @@ func (c *Client) openEventStream(
 		body:       rc,
 		dec:        NewEventDecoder(rc),
 		next:       from,
+		anchored:   anchored,
 		resumeFrom: from,
 	}, nil
 }

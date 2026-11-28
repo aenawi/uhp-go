@@ -67,6 +67,10 @@ type EventDecoder struct {
 	sc *bufio.Scanner
 
 	lastEventID string
+
+	// data is the payload of the frame Next last returned, as it arrived, for
+	// [Stream.NextInto] to decode a second time into a caller's own type.
+	data []byte
 }
 
 // NewEventDecoder returns a decoder reading a UHP event stream from r.
@@ -198,10 +202,14 @@ func (d *EventDecoder) Next() (Event, error) {
 
 // dispatch decodes one frame's payload.
 func (d *EventDecoder) dispatch(data []byte, eventName string) (Event, error) {
+	d.data = nil
 	var ev Event
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return Event{}, &FrameError{Data: string(data), Err: err}
 	}
+	// Kept without a copy: Next builds data afresh for every frame by
+	// appending to a nil slice, so nothing else holds or reuses it.
+	d.data = data
 	// Streaming §1 requires the payload itself to carry `type`, so this is a
 	// repair rather than the normal path. It is worth making: the SSE `event:`
 	// line holds the same string, a client that has one and not the other can
