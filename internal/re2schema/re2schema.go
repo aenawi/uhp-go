@@ -16,6 +16,10 @@
 // accepts exactly the same strings, and a pattern with no recorded equivalent
 // is an error rather than a skip, so the next one upstream adds is noticed the
 // day the schema is refreshed.
+//
+// Reported upstream as harnessrouter#767, with the replacement below. When the
+// published schema stops using the lookahead, Adapt leaves it alone — the
+// pattern then compiles — and the entry here can go.
 package re2schema
 
 import (

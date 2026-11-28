@@ -51,11 +51,12 @@ server cannot exercise R-03 at all).
 [i44]: https://github.com/HarnessRouter/harnessrouter/issues/44
 [i66]: https://github.com/aenawi/uhp-go/issues/66
 
-## Found reading `2026-10-19`, not yet filed
+## Found reading `2026-10-19`, filed as harnessrouter#767–#770
 
 Read against harnessrouter `22077576` (tag `v0.41.29`) on 2026-11-28, while moving this
 server to `2026-10-19`. Each is a defect in the specification's own files rather than in any
-implementation, and none is filed yet.
+implementation, and each was filed upstream the same day:
+[#767][i767], [#768][i768], [#769][i769] and [#770][i770], in the order below.
 
 1. **A pattern Go cannot compile.** `Plugin.name` and `PluginManifest.name` use
    `^(?!.*(--|\.\.))[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`. The lookahead is valid ECMA-262 and
@@ -75,3 +76,8 @@ implementation, and none is filed yet.
    schema has only the `metadata` key.
 4. **`Plugin.name` is required and optional.** The schema lists it in `required`; its own
    description says "Optional on write; if sent it must equal the manifest's".
+
+[i767]: https://github.com/HarnessRouter/harnessrouter/issues/767
+[i768]: https://github.com/HarnessRouter/harnessrouter/issues/768
+[i769]: https://github.com/HarnessRouter/harnessrouter/issues/769
+[i770]: https://github.com/HarnessRouter/harnessrouter/issues/770
