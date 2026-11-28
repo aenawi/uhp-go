@@ -1,0 +1,442 @@
+# Examples roadmap
+
+Runnable Go programs that show what a UHP server does for a real product. Each one is a job
+someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
+
+**Status: planned. Nothing here is built yet.** Phase 1 runs on `uhpd` as it is today. Phase 2
+waits on server work, and each entry says what that work is. Each example is a GitHub issue
+under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
+
+## At a glance
+
+| # | Example | The job | Phase | Size | Status | Issue |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | [`agent-column`](#1-agent-column) | Run an agent once per row of a CSV | 1 | S–M | planned | [#131](https://github.com/aenawi/uhp-go/issues/131) |
+| 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | planned | [#132](https://github.com/aenawi/uhp-go/issues/132) |
+| 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | planned | [#133](https://github.com/aenawi/uhp-go/issues/133) |
+| 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | planned | [#134](https://github.com/aenawi/uhp-go/issues/134) |
+| 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | planned | [#135](https://github.com/aenawi/uhp-go/issues/135) |
+| 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | planned | [#136](https://github.com/aenawi/uhp-go/issues/136) |
+| 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | blocked: `input_requests` | [#137](https://github.com/aenawi/uhp-go/issues/137) |
+| 8 | [`survive-a-restart`](#8-survive-a-restart) | A long job that carries on after the server restarts | 2 | M | blocked: `resume` | [#138](https://github.com/aenawi/uhp-go/issues/138) |
+| 9 | [`fork-and-compare`](#9-fork-and-compare) | Try three fixes from the same point, keep the best | 2 | L | blocked: `session_branching` | [#139](https://github.com/aenawi/uhp-go/issues/139) |
+| 10 | [`import-a-chat`](#10-import-a-chat) | Start a task from a conversation held elsewhere | 2 | S | blocked: `input_history` | [#140](https://github.com/aenawi/uhp-go/issues/140) |
+| 11 | [`toolkit-install`](#11-toolkit-install) | Install skills and MCP servers as one package | 2 | M | blocked: `plugins` | [#141](https://github.com/aenawi/uhp-go/issues/141) |
+| 12 | [`repo-fleet`](#12-repo-fleet) | Many agents on one prepared checkout | 2 | XL | blocked: `environments` | [#142](https://github.com/aenawi/uhp-go/issues/142) |
+| 13 | [`remembering-support`](#13-remembering-support) | A support agent that remembers each customer | 2 | XL | blocked: `memories` | [#143](https://github.com/aenawi/uhp-go/issues/143) |
+
+S, M, L and XL are relative effort, for ordering only. A Phase 2 size is the server work plus
+the example.
+
+## Rules for every example
+
+- **Original code.** Several ideas come from HarnessRouter's
+  [starter kits](https://github.com/HarnessRouter/starter-kit). Everything under its `kits/` is
+  under the HarnessRouter Starter Kit License, which is not an open-source licence: take the
+  idea, never the code, prompts, skills or schemas. Its `demos/` are MIT, and a pattern ported
+  from one is credited in that example's README.
+- **No new dependencies.** The standard library, `uhp`, and what `go.mod` already has
+  (`github.com/google/uuid`, `modernc.org/sqlite`). The README says the module has two
+  dependencies outside the standard library, and an example is not a reason to change that.
+- **In the main module**, at `examples/<name>/`, so CI's `go build ./...`, `go vet ./...`,
+  golangci-lint and gosec cover them and they cannot rot quietly. They are held to the same bar
+  as the server, because examples get copied into production.
+- **Only free tests in `go test ./...`.** Logic that needs no model (templating, key
+  derivation, the SQL guard, mention parsing, webhook signatures) is unit-tested, against an
+  `httptest` UHP fake where it needs a server. Anything that runs a real agent costs tokens, so
+  it is a manual `go run`, the same way the `make probe-*` targets are
+  ([testing.md](../docs/testing.md)).
+- **Portable.** Each example speaks UHP only, reads discovery first, and stops with a clear
+  message when a capability it needs is false (`files_output: false` → "set `UHP_WORKSPACE` on
+  the server"). `uhp/uhpgo` is used only where an example says so, and decodes to zero values
+  on other servers.
+- **Honest about cost.** Each README says roughly how many tasks a run starts. Every task
+  creation carries an `Idempotency-Key`.
+- **One command to run**, with `--harness` to pick the agent, and a README per example: the
+  job, what it shows, how to run it, what it costs, and what it cannot do.
+
+## Running a server for the examples
+
+```bash
+go build -o bin/uhpd ./cmd/uhpd
+UHP_API_KEYS=devkey UHP_WORKSPACE=$PWD/.scratch/uhp ./bin/uhpd
+
+export UHP_BASE_URL=http://localhost:8080 UHP_API_KEY=devkey
+```
+
+`UHP_WORKSPACE` alone turns on files in and out, harness management (`harnesses.json`) and
+durable tasks (`uhp.db`); see [operations.md](../docs/operations.md). `.scratch/` is gitignored.
+Add `UHP_SESSION_SHARING=1` for the share links in `pr-reviewer`. At least one harness CLI has to be
+installed and logged in on the same machine.
+
+## Phase 1: works on uhpd today
+
+Build in this order. Each one shows something the ones before it did not. Everything Phase 1
+uses is already on `main`.
+
+### 1. agent-column
+
+**The job.** Do the same piece of work for every row of a spreadsheet: triage 200 support
+tickets, research 50 leads, draft 300 product descriptions.
+
+**How it works.**
+
+- Reads a CSV and a `text/template` prompt that names columns:
+  `--prompt 'Classify: {{.subject}} — {{.body}}. One word: bug, billing or feature.'`
+- One task per row with `Client.Create`, `--concurrency` at a time (default 4). `uhpd` runs 8
+  harness processes at once by default (`UHP_MAX_CONCURRENT_RUNS`) and answers
+  `503 harness_unavailable` above that, which is retried with the same key.
+- Each row's `Idempotency-Key` is a hash of harness, model, prompt and the row's values. `uhpd`
+  binds an answer to the key, not to the body ([api.md](../docs/api.md#idempotency)), so the key
+  has to change when the row or the prompt does. Re-running after the *client* crashed collects
+  finished rows instead of paying for them again.
+- Writes `out.csv`: the input columns plus `answer`, `status`, `response_id`, `session_id` and
+  `files`. A row already `completed` is skipped on a re-run and read back with `Client.Get`.
+  That checkpoint is the example's own, because `uhpd` keeps keys in memory for 24 hours after a
+  run ends and forgets them on restart.
+- Budgets per task (`--max-step`, `--timeout`). An `incomplete` row is marked as incomplete,
+  never written as an answer.
+- Errors by class: `quota_exhausted` stops the batch, `rate_limited` and `harness_unavailable`
+  back off and retry with the same key, and `invalid_input` fails that row and moves on.
+- The first Ctrl-C stops starting rows and waits. A second one cancels the tasks in flight
+  (`Client.Cancel`).
+- `--files` downloads each row's artifacts to `out/<row>/` (`SessionFiles`, `Download`).
+
+**Shows.** `Create`, `Get`, `Cancel`, idempotency, step and time budgets, `AsError` codes,
+`SessionFiles`, `Download`.
+
+**Go.** A bounded worker pool, `encoding/csv`, `text/template`, `signal.NotifyContext`.
+
+**Needs.** Core only, plus `files_output` for `--files`.
+
+**Idea from.** The Sheets kit's "agent column" (idea only).
+
+**Done when.**
+
+- A 20-row sample CSV in `testdata/` runs end to end.
+- Killing the process halfway and running it again finishes without re-running completed rows.
+- Unit tests cover templating, key derivation and checkpoint skipping.
+
+### 2. codepilot
+
+**The job.** Put a coding agent inside your own product without giving your users' browsers
+your API key.
+
+**How it works.**
+
+- One Go binary: an HTTP server and an embedded single page (`embed`). The UHP key stays on the
+  server, and the browser talks only to this server.
+- A message becomes `Client.Stream`, re-sent to the browser as Server-Sent Events and flushed
+  per event.
+- A follow-up carries `previous_response_id`. A second message while one is running gets
+  `session_busy`, and the page says the agent is still working.
+- Stop calls `Client.Cancel`. Closing the tab does not stop the agent; only Stop does.
+- A reload mid-run reattaches with `ResumeStream` (the original key and the last sequence
+  seen), and falls back to `Client.Get`, which is always authoritative.
+- A sidebar lists the user's sessions (`ListSessions`, `SessionTurns`). Two demo users show
+  that one cannot open, cancel or download the other's sessions, because ownership is checked
+  on every route.
+- Files the agent wrote are listed (`SessionFiles`), downloaded (`Download`) with a safe
+  `Content-Disposition` (an ASCII fallback plus RFC 5987 `filename*`, so `报告.md` keeps its
+  name), or fetched together as a zip (`SessionArchive`).
+- An activity tab follows every task on the harness live (`StreamHarness`, where `uhpgo.Event`
+  names the task each event belongs to), with a Stop button per task.
+
+**Shows.** `Stream`, `ResumeStream`, `Get`, `Cancel`, sessions, files out, `StreamHarness`.
+
+**Go.** `net/http`, `http.Flusher`, `embed`, request contexts.
+
+**Needs.** `streaming`, `sessions`, `cancellation`, plus `files_output` for the files panel.
+
+**Idea from.** HarnessRouter starter-kit `demos/01-cursor-coding-app` (MIT, credited). That
+demo calls HarnessRouter Cloud paths (`/{harness}/v1/responses`, `/v1/containers/…`); this one
+uses UHP's (`metadata.harness_id`, `/v1/sessions/{id}/files`).
+
+**Done when.**
+
+- A reload mid-run picks the run back up, and Stop leaves the task `cancelled`.
+- The second demo user gets a 404 for the first user's session, files and cancel.
+- A file named `报告.md` downloads under its real name.
+- Unit tests cover ownership, `Content-Disposition` and SSE framing.
+
+### 3. ask-your-db
+
+**The job.** Ask your database a question ("how did revenue move by region this quarter?")
+and get a dashboard that stays live.
+
+**How it works.**
+
+- Creates its own harness once (`CreateHarness`), and finds it again by name on later runs.
+  The harness has a system prompt and a skill (inline `SKILL.md`) that defines a
+  `dashboard.json` contract written for this repository.
+- Reads the schema (tables, columns, types, plus `--samples N` rows if asked) and attaches it as
+  a file (`Upload`, then an `input_file` item).
+- The agent writes `dashboard.json` (named SQL queries and chart specs) in its working
+  directory. The example finds it in `SessionFiles` and downloads it, so the session *is* the
+  dashboard.
+- Go checks every statement before it runs: one statement, `SELECT` or `WITH` only, no `PRAGMA`
+  or `ATTACH`. The database is opened read-only (`mode=ro` and `PRAGMA query_only`), with a row
+  cap and a timeout. The agent never sees a connection string and never runs SQL itself.
+- A query that fails goes back to the agent on the same session with its error, for at most two
+  repair rounds.
+- Opening the dashboard again re-runs the SQL with no agent turn and no tokens. A follow-up
+  ("add churn by month") is a new turn with `previous_response_id`, and the agent edits the same
+  file.
+- Ships a generator for a small sample shop database (customers, products, orders), so it runs
+  with no setup.
+- Charts are `html/template` and inline SVG, with no JavaScript libraries.
+
+**Shows.** `CreateHarness` with `Skills` and `SystemPrompt`, files in and out, a session as a
+document, continuation used for self-repair.
+
+**Go.** `database/sql` with `modernc.org/sqlite` (already a dependency), `html/template`, a
+tested SQL guard.
+
+**Needs.** `files_input`, `files_output`, `harness_management`.
+
+**Idea from.** The Dashboards kit (idea only).
+
+**Done when.**
+
+- The sample question yields at least three panels that render.
+- Reopening a dashboard sends no `POST /v1/responses`.
+- A write statement in `dashboard.json` is refused with a clear message.
+- The SQL guard has table-driven tests for the tricky cases: comments, `;` inside strings, a
+  `WITH` that ends in `DELETE`.
+
+### 4. pr-reviewer
+
+**The job.** Have an agent review every pull request, or a `git diff` in any CI, and post what
+it finds.
+
+**How it works.**
+
+- `review` mode reads a diff from stdin or from `git diff <base>` and prints Markdown. It needs
+  no GitHub.
+- `serve` mode takes GitHub `pull_request` webhooks, checks `X-Hub-Signature-256` before reading
+  anything else, and posts one comment through the REST API (`GITHUB_TOKEN`, plain `net/http`).
+- A locked-down reviewer harness (`CreateHarness`): `DisabledTools` blocks editing and the
+  shell, with `MaxStep` and `TimeoutSeconds`. `claude-code`, `grok-cli` and `pi` enforce the
+  block; on `codex` and `opencode` it is an instruction only
+  ([harnesses.md](../docs/harnesses.md)), and the README says so.
+- The diff is attached as a file, not pasted into the prompt.
+- The webhook's `X-GitHub-Delivery` is the `Idempotency-Key`, so a redelivery starts nothing
+  new.
+- A new push (`synchronize`) cancels the review still running on the old commit.
+- `--share` adds a read-only link to the full run (`ShareSession`) when the server reports
+  `session_sharing`. It is off by default, because a share link is public.
+- The agent comments. It never approves or merges. A diff from a stranger is untrusted text,
+  and the locked-down harness is what limits what a hostile one can do.
+
+**Shows.** `CreateHarness` with `DisabledTools` and budgets, `Upload`, idempotency, `Cancel`,
+`ShareSession`.
+
+**Go.** `crypto/hmac`, `os/exec` with fixed arguments, `net/http`.
+
+**Needs.** `files_input`, `harness_management`, plus `session_sharing` for `--share`.
+
+**Idea from.** Not from upstream. It is a common job, and a natural one for Go users.
+
+**Done when.**
+
+- `git diff main | go run ./examples/pr-reviewer review` prints a review.
+- Webhook handling is tested offline with a recorded payload and signature.
+- A redelivered webhook starts no task, and a `synchronize` cancels the earlier run.
+
+### 5. bakeoff
+
+**The job.** Choose a harness and model for a job with numbers, or catch the day a CLI update
+makes one worse.
+
+**How it works.**
+
+- Reads discovery and the harness list (`ListHarnessesInto` into `uhpgo.Harness` for readiness),
+  keeps the ready ones or `--harness a,b,c`, and picks a model for each (`HarnessModels`).
+- Runs one task on all of them at once with `Client.Stream`, and redraws a table as events
+  arrive: status, time to first token, total time, tokens, files written.
+- Tokens are blank, not zero, where a CLI does not report them. Today `claude-code`, `codex`
+  and `grok-cli` report them; `opencode` and `pi` do not.
+- Writes `bakeoff.json` and a Markdown summary.
+- `--judge <harness>` adds one more task that scores the answers blind, labelled A, B, C.
+- Ships a small `failover` helper: try harnesses in order, move on after
+  `harness_unavailable`, `model_unavailable`, `quota_exhausted` or `timeout`, and never after
+  `invalid_input`. Examples 1 and 6 can use it.
+
+**Shows.** `Discover`, `ListHarnessesInto` with `uhpgo`, `HarnessModels`, many streams at once,
+usage, error classes.
+
+**Go.** Fan-in over channels, `text/tabwriter`, contexts.
+
+**Needs.** `streaming`. It works with one harness and is interesting with two or more.
+
+**Idea from.** HarnessRouter's benchmark of eight harness and model pairs on one task (idea
+only).
+
+**Done when.**
+
+- It runs against every ready harness on a sample task.
+- A harness whose CLI is missing shows as not ready instead of crashing the run.
+- `failover` is tested against an `httptest` fake.
+
+### 6. agent-team
+
+**The job.** Split a bigger job across specialist agents that hand work to each other, for
+example a launch kit: brief, then copy, then review.
+
+**How it works.**
+
+- A planner harness answers with JSON: the team (name, role, instructions) and the steps. Bad
+  JSON gets one repair turn.
+- Go creates one harness per teammate (`CreateHarness`). Roles may sit on different bases, so
+  one agent can write and a different one review.
+- Each teammate works in its own session. Files one makes are handed to the next explicitly:
+  `SessionFiles`, `Download`, `Upload`, `input_file`.
+- Group mode passes the new part of the transcript around. An @mention picks who goes next, a
+  teammate may answer `[skip]`, and one message causes at most three hops.
+- Deletes the harnesses it made (`DeleteHarness`) unless `--keep` is set.
+- The final bundle downloads as a zip.
+
+**Shows.** Harness management at run time, many sessions, file hand-off, orchestration.
+
+**Go.** A small state machine, and strict JSON decoding with validation.
+
+**Needs.** `harness_management`, `files_input`, `files_output`.
+
+**Idea from.** The Harness Bot kit (idea only).
+
+**Done when.**
+
+- A sample brief yields a team, each teammate's files reach the next one, and the bundle
+  downloads.
+- Mention parsing, `[skip]` and the hop limit are unit-tested.
+
+## Phase 2: waits on server work
+
+`uhpd` reports eight capabilities `false` in `internal/transport/http/discovery.go`. **None of
+them is a setting.** Each is a feature not built yet, and each is optional at every conformance
+class. (A ninth, `harness_retirement`, is false by choice: a deleted harness keeps its
+sessions.) HarnessRouter's own server reports all eight `true`, so every one of them can be
+built. They are work, not walls.
+
+Each entry says what the capability is, why it is off, what it would take, and the example it
+unlocks.
+
+### 7. approval-gate
+
+- **Capability:** `input_requests`. A task ends on a question for the person, and the next task
+  answers it with an `input_response` item (Tasks §3.2).
+- **Why it is off:** not built. Today `uhpd` refuses an `input_response` item, because no task
+  here ever asks a question (`internal/transport/http/input.go`).
+- **What it takes:** a way for the agent to ask. HarnessRouter's runner gives the agent an
+  `ask_user` MCP tool, wired end to end on one base, while the others ask in prose. Here per-run
+  MCP only runs on `claude-code` today, so that is where it would start. The task then ends
+  `incomplete` with reason `input_required` and an `input_request` item, and the answer is
+  accepted on the next turn.
+- **The example:** an agent that pauses before a risky step (a deploy, a refund, a delete) for a
+  person's yes or no.
+
+### 8. survive-a-restart
+
+- **Capability:** `resume`. A `resume` item carries on a turn the server cut short (Tasks §3.3).
+- **Why it is off:** not built. The groundwork is in: a task that was running when the server
+  stopped is settled `failed`, with `error.detail.reason: "interrupted"`, instead of reading
+  `in_progress` for ever (`internal/service/interrupted.go`).
+- **What it takes:** accept `resume` beside `previous_response_id` on an interrupted turn, and
+  restart the harness on the same session, telling it it was cut off and passing the person's
+  note.
+- **The example:** an overnight job that carries on after a deploy restarts `uhpd`.
+
+### 9. fork-and-compare
+
+- **Capability:** `session_branching`. `branch: true` starts a new session from any earlier
+  response and leaves the original alone (Sessions §1.1).
+- **Why it is off:** pending, not declined. Branching needs a checkpoint of the working
+  directory at every response, and nothing here keeps one yet
+  (`internal/transport/http/ignored_fields.go`).
+- **What it takes:** a snapshot of the session's directory per response, plus a fork of each
+  CLI's own conversation, base by base.
+- **The example:** try three fixes from the same point and keep the best one. It pairs with
+  `bakeoff`.
+
+### 10. import-a-chat
+
+- **Capability:** `input_history`. On a new task, the user and assistant messages before the
+  last user message are the conversation so far (Tasks §2.1).
+- **Why it is off:** not built, and refused on purpose today, because an item whose role is not
+  `user` would silently become user text ([files.md](../docs/files.md)).
+- **What it takes:** read those messages as history and put them in the prompt. HarnessRouter
+  caps it at 24,000 characters, because the prompt reaches each CLI as one argument and Linux
+  caps an argument at 128 KiB.
+- **The example:** `codepilot` continues a conversation that started somewhere else.
+
+### 11. toolkit-install
+
+- **Capability:** `plugins`. Install an Agent Plugins package (skills and MCP servers together)
+  on a harness.
+- **Why it is off:** not built. `uhpd` already takes skills and MCP servers one by one.
+- **What it takes:** unpack a package into those, keep its manifest, and list and export it.
+  The `uhp` package already has the types (`uhp/plugin.go`), but `uhp.Client` has no calls
+  for the endpoints yet. Per-run MCP still only runs on `claude-code`.
+- **The example:** `ask-your-db`'s skill shipped as a package and installed in one call.
+
+### 12. repo-fleet
+
+- **Capability:** `environments`. A project's files and dependencies, built once and mounted
+  read-only into many tasks.
+- **Why it is off:** not built, and it is the largest piece of infrastructure on this list:
+  builds, package installs, runtimes, git import and versions.
+- **What it takes:** a build pipeline and read-only mounts per run. The types are in
+  `uhp/environment.go`; there are no client calls yet.
+- **The example:** fifty agents working on one prepared checkout without fifty installs.
+
+### 13. remembering-support
+
+- **Capability:** `memories`. Memory that outlasts a session: records, recall, grants and a
+  graph.
+- **Why it is off:** not built, and it is the largest sub-protocol: `uhp/memory.go` models 59
+  types. HarnessRouter backs it with pluggable engines (`gateway/memory_*.py`, one of them
+  Graphiti).
+- **What it takes:** a store, recall and the grant model. A small SQLite-backed engine would be
+  the honest first step. There are no client calls yet.
+- **The example:** a support agent that remembers each customer across conversations.
+
+### The eighth: `harness_idempotency`
+
+An `Idempotency-Key` on harness create (Harnesses §5.1). It needs no example of its own, but
+examples 3, 4 and 6 would use it. Until it exists they look their harness up by name before
+creating one, so a retried create cannot make two.
+
+### A faster route to Phase 2
+
+The `uhp` client is meant to work against any conformant server, and it can already send
+`branch`, `uhp.Resume` and `uhp.InputResponse`. So `approval-gate`, `survive-a-restart` and
+`fork-and-compare` could be written against HarnessRouter Community Edition first, which reports
+those capabilities `true`. `toolkit-install`, `repo-fleet` and `remembering-support` would also
+need client calls first. The cost is that none of them could be checked against `uhpd` or in
+this repository's CI.
+
+## Server work that would make Phase 1 better
+
+- **Tool calls as output items.** `uhpd` does not report tool calls as output items yet, so a
+  live view shows text but not "the agent is running grep". `codepilot` and `bakeoff` would use
+  this, and conformance check T-12 would stop skipping.
+- **Idempotency keys that survive a restart.** [api.md](../docs/api.md#idempotency) already
+  names this as its own issue. With it, `agent-column` would not need its own checkpoint for
+  that case.
+
+## Not planned
+
+- **Video and game examples**, after the Videos and Super Mario kits. The first needs a
+  media-generation service and the second HarnessRouter's `systemone` base. Neither is
+  something a UHP server provides.
+
+## Tracking
+
+The work is tracked on GitHub, which is this repository's convention
+([issue-tracker.md](../docs/agents/issue-tracker.md)). The map is
+[#130](https://github.com/aenawi/uhp-go/issues/130), and each example is a sub-issue of it,
+linked in the table above. A Phase 2 issue holds its server work as well as its example, and is
+split in two when work on it starts. `import-a-chat` is blocked by `codepilot`, and
+`toolkit-install` by `ask-your-db`.
+
+When this file and an issue disagree, the issue wins. Build Phase 1 in order, off `main`.
