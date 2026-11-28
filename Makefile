@@ -3,8 +3,17 @@
 # Pinned so a laptop and a CI runner see the same rule set. A linter that
 # changes its mind between two machines turns a green build into an argument,
 # and @latest is how that happens. Bump here; CI reads these.
-GOLANGCI_VERSION ?= v2.13.2
-GOSEC_VERSION    ?= v2.22.10
+#
+# golangci-lint went from v2.13.2 to v2.15.0 on 2026-11-28 because v2.13.2
+# cannot read the export data Go 1.27 writes ("export data version 5 is
+# greater than maximum supported version 4"), so on a laptop with Go 1.27 every
+# package failed to type-check and the pre-push hook could not pass. v2.15.0
+# reads both, builds with Go 1.26 as CI does, and reports 0 issues on 1.26.6
+# and on 1.27.4. gosec moved from v2.22.10 to v2.30.0 the same day, for the
+# same reason ("package without types was imported" on Go 1.27); v2.30.0 builds
+# with Go 1.26 and reports 0 issues on both.
+GOLANGCI_VERSION ?= v2.15.0
+GOSEC_VERSION    ?= v2.30.0
 GOVULNCHECK_VERSION ?= v1.7.0
 GITLEAKS_VERSION ?= 8.30.1
 
