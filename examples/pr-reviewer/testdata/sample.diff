@@ -1,0 +1,46 @@
+diff --git a/upload/upload.go b/upload/upload.go
+index 4b1c2d3..8e9f0a1 100644
+--- a/upload/upload.go
++++ b/upload/upload.go
+@@ -1,8 +1,9 @@
+ package upload
+ 
+ import (
+ 	"bytes"
+ 	"context"
+ 	"fmt"
+ 	"net/http"
++	"time"
+ )
+@@ -12,12 +13,22 @@ import (
+ // Upload sends a report to the server.
+ func Upload(ctx context.Context, c *http.Client, url string, report []byte) error {
+-	resp, err := c.Post(url, "application/json", bytes.NewReader(report))
+-	if err != nil {
+-		return err
+-	}
+-	defer resp.Body.Close()
+-	if resp.StatusCode != http.StatusOK {
+-		return fmt.Errorf("upload: %s", resp.Status)
+-	}
+-	return nil
++	var lastErr error
++	for attempt := 0; attempt <= 3; attempt++ {
++		resp, err := c.Post(url, "application/json", bytes.NewReader(report))
++		if err != nil {
++			lastErr = err
++			continue
++		}
++		if resp.StatusCode == http.StatusServiceUnavailable {
++			lastErr = fmt.Errorf("upload: %s", resp.Status)
++			time.Sleep(time.Duration(attempt) * time.Second)
++			continue
++		}
++		defer resp.Body.Close()
++		if resp.StatusCode != http.StatusOK {
++			return fmt.Errorf("upload: %s", resp.Status)
++		}
++		return nil
++	}
++	return lastErr
+ }
