@@ -43,12 +43,14 @@ Every endpoint this server answers, which request fields it reads, and how a cli
 | `GET /healthz` | Liveness probe |
 
 Every capability of `2026-08-11` is implemented ([#57](https://github.com/aenawi/uhp-go/issues/57)
-was the last one absent). Of the nine that `2026-09-12` through `2026-10-19` added, one is:
+was the last one absent). Of the nine that `2026-09-12` through `2026-10-19` added, two are:
 `input_requests`, a task that ends on a question for the person — see
-[Questions for the person](#questions-for-the-person). The other eight are not —
-`plugins`, `environments`, `memories`, `session_branching`, `resume`, `input_history`,
-`harness_idempotency`, and `harness_retirement`, which is `false` because a deleted harness's
-sessions are kept — and discovery reports each of them `false` rather than leaving it out.
+[Questions for the person](#questions-for-the-person) — and `resume`, carrying on a task the
+server cut short — see [Resuming an interrupted turn](#resuming-an-interrupted-turn). The
+other seven are not — `plugins`, `environments`, `memories`, `session_branching`,
+`input_history`, `harness_idempotency`, and `harness_retirement`, which is `false` because a
+deleted harness's sessions are kept — and discovery reports each of them `false` rather than
+leaving it out.
 Each is optional at every class; see
 [ADR-0011](adr/0011-every-published-version-from-one-code-path.md). Three of the implemented
 ones are computed from configuration rather than asserted, so
@@ -143,10 +145,10 @@ reject it.
 | `max_output_tokens`, `tools`, `include` | Accepted and **declined** — this server will not implement them, and each is named in `metadata.ignored_fields`. See [ADR-0007](adr/0007-a-declined-field-is-not-a-pending-one.md) |
 | `branch` | Accepted and **pending**: it asks for `session_branching`, which this server reports `false` and has not decided against. Sessions §1.1 lets such a server continue the original session, which it does, and `branch: true` is named in `metadata.ignored_fields` so the client is told. `false` and `null` ask for nothing and are not named |
 
-`input` also takes an `input_response` item, the answer to a question the previous response
-ended on — see [Questions for the person](#questions-for-the-person). The other input item of
-`2026-10-19`, `resume`, is refused `400 invalid_input`, naming the capability it needs: Tasks
-§3.3 asks a server without `resume` to refuse it rather than read it as an ordinary task.
+`input` also takes the two items `2026-10-19` added: an `input_response`, the answer to a
+question the previous response ended on — see [Questions for the person](#questions-for-the-person)
+— and a `resume`, carrying on a response the server cut short — see
+[Resuming an interrupted turn](#resuming-an-interrupted-turn).
 
 The declined row is the one worth reading twice. A *declined* field is a decision that will
 not be revisited without a reason, not work somebody has yet to do. `max_step` left the list
@@ -259,6 +261,20 @@ without naming them, so the field would be full on one base and an empty array, 
 "called no tools", on the rest. A turn is also what a share publishes, and a tool's arguments
 and output are the agent's working material rather than the conversation.
 
+`files` carries `id`, `container_id`, `filename`, `bytes` and `created_at` but not the
+`download_url` and `mime_type` that `GET /v1/sessions/{id}/files` adds. The ids are enough
+to ask that endpoint, and rendering one file two ways would leave a client deciding which
+is authoritative.
+
+**Three fields are deprecated and still answered.** `response_id`, `input` and `output` are
+the names this server used before Sessions §3 described the shape — its items were
+`object` with `additionalProperties: true`, so there was nothing to mirror. They hold
+exactly what `id`, `user` and `assistant` hold, and they go in a later release: `uhpc` is
+installed separately from `uhpd`, so a client is routinely a version behind a server, and
+the rename that added the specified names is not the release to remove the old ones in.
+Which release, and what removing them touches, is
+[#105](https://github.com/aenawi/uhp-go/issues/105).
+
 ### Tool calls
 
 On `claude-code` a task's response carries each tool call the agent made as a
@@ -351,19 +367,68 @@ and then cut short. Text that arrived before the stop stays on the response, ahe
 question. The asking turn's `usage` is often `null`: Claude Code reports its totals when it
 finishes a turn, and this one is stopped first.
 
-`files` carries `id`, `container_id`, `filename`, `bytes` and `created_at` but not the
-`download_url` and `mime_type` that `GET /v1/sessions/{id}/files` adds. The ids are enough
-to ask that endpoint, and rendering one file two ways would leave a client deciding which
-is authoritative.
+### Resuming an interrupted turn
 
-**Three fields are deprecated and still answered.** `response_id`, `input` and `output` are
-the names this server used before Sessions §3 described the shape — its items were
-`object` with `additionalProperties: true`, so there was nothing to mirror. They hold
-exactly what `id`, `user` and `assistant` hold, and they go in a later release: `uhpc` is
-installed separately from `uhpd`, so a client is routinely a version behind a server, and
-the rename that added the specified names is not the release to remove the old ones in.
-Which release, and what removing them touches, is
-[#105](https://github.com/aenawi/uhp-go/issues/105).
+A task that was running when the server stopped — a deploy, a restart, a crash — is not
+lost: it can be carried on (Tasks §3.3, capability `resume`).
+
+A turn comes to be interrupted one of two ways. On `SIGTERM` or `SIGINT`, `uhpd` closes its
+listener and **drains**: every running task's harness is sent `SIGTERM`, which a CLI handles
+by saving its own session, and is killed only if it has not exited within five seconds. Each
+of those tasks ends `failed` with the error below, on its stream as well as in the store, and
+`uhpd` exits once they have, waiting at most 15 seconds. After a **crash** nothing runs at
+the moment the process dies, so the next `uhpd` marks those tasks the same way at boot,
+before it serves anything. See [operations.md](operations.md#when-the-server-restarts-mid-task).
+
+```jsonc
+{ "status": "failed",
+  "error": { "type": "harness_error", "code": "harness_error",
+             "message": "This task stopped before it finished because the server running it stopped or restarted. …",
+             "detail": { "reason": "interrupted", "workspace": "kept", "effects_may_repeat": true } } }
+```
+
+`workspace` is `kept` when the session's working directory is on disk, which it is unless
+something removed it, `lost` when it is gone, and absent without `UHP_WORKSPACE`.
+`effects_may_repeat` is always `true`: nothing records whether a tool call was in flight at
+the cut, so a tool with an outside effect may have run.
+
+To carry it on, chain a `resume` item on it, alone in `input`:
+
+```json
+{ "previous_response_id": "resp_…",
+  "input": [ { "type": "resume", "note": "carry on, but skip the slow tests" } ] }
+```
+
+It runs as a continuation of the session, on the session's harness, and the harness is
+resumed into its own session the way every follow-up is (`--resume`, `--session-id`, …). It
+is told, in the server's words, that its last turn was cut off; what the interruption says of
+its files; that the step it was on may have happened, so it checks before repeating anything
+with an outside effect; and to carry on rather than start again. Then comes the request the
+cut turn was working on, up to 4,000 characters of it, because the harness's own record of
+the conversation may not have survived; a turn that was itself a resume is reminded of the
+request the job began with. Last comes the note, as the person wrote it. A resume takes
+`model`, `instructions` and budgets from its own request, as any follow-up does; the cut
+turn's are not carried over.
+
+A resume is single-use, and is refused for what is wrong with it; nothing runs:
+
+| Status | Code | When | `param` |
+|---|---|---|---|
+| `400` | `invalid_input` | no `previous_response_id`, anything beside the `resume` in `input`, a second `resume`, the item inside a message or carrying `content`, a `note` that is not a string, or a request served in a version before `2026-10-19` | the field |
+| `404` | `response_not_found` | `previous_response_id` names no response | — |
+| `409` | `resume_not_pending` | the response was not interrupted (`detail.state: "not_interrupted"`), or a later task already resumed it (`"resumed"`) or ran after it (`"passed_over"`). Read the session: retrying will not help | `previous_response_id` |
+
+Anything else chained on an interrupted response is a normal task, and passes the cut turn
+over: a resume after it is `409`. A resume that never started — the CLI would not run —
+resumed nothing, and the turn can still be resumed. An `Idempotency-Key` on a resume is
+honoured as on any task: a retry with the same key is answered with the first resume's
+response rather than refused. Keys live in memory, so one does not outlive a second restart.
+
+A task sent with `store: false` cannot be resumed: its record goes when it ends, and an
+interruption is an ending. The drain delivers its interrupted ending on its stream first. After
+a crash, the files the cut turn wrote are on disk and in front of the resumed agent, but not in
+`GET /v1/sessions/{id}/files`: a turn's files are recorded when it ends, which a drain does and a
+crash does not.
 
 ### Capabilities are enforced, not decorative
 

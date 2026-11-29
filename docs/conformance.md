@@ -84,6 +84,38 @@ UHP_API_KEYS=devkey UHP_WORKSPACE=/tmp/uhp-workspace UHP_SESSION_SHARING=1 ./bin
 UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=70 make conformance-gate
 ```
 
+### Since that run: `resume` is claimed
+
+A turn the server cut short can now be carried on with a `resume` item (Tasks §3.3,
+[api.md](api.md#resuming-an-interrupted-turn)), and discovery reports `resume: true`. So T-15
+leaves the not-claimed list: the gate refuses a skip of it now, and the next full run is
+expected to read **71/111, 40 not claimed**. The full gate has not been run since the result
+above, which stands until it is.
+
+T-15 was measured on 2026-11-29 for free, against a server built from that branch, with `pi`
+pointed at a loopback stand-in for a model and the other four bases `unavailable` (the method
+in [testing.md](testing.md)):
+
+```
+PASS  D-01  Discovery document is served
+PASS  T-15  A resume with nothing to resume is refused, and starts no task  — 409
+            resume_not_pending for a finished response; 400 invalid_input for three malformed shapes
+2/2 passed · 0 failed · 0 skipped · 0 errored   (--only D-01,T-15)
+```
+
+T-15 measures only the refusals, because a black-box suite cannot make a server restart. What
+it cannot see was measured the same way, on the real binaries. A `pi` task stopped by
+`SIGTERM` to `uhpd` in the middle of its answer was cut short and settled interrupted, and
+`uhpd` exited 0.08 seconds after the signal with the CLI stopped. After a restart, its resume
+ran on the same pi session (`--session-id`): the stand-in was sent the original request, the
+first step's tool call and its result, then the server's words and the note, and the agent
+wrote the second file. A second resume was `409 resume_not_pending` with state `resumed`. With
+the real `claude` (2.1.332) and a stand-in for the Messages API, the drain's `SIGTERM` let
+Claude Code save the cut turn, and the resumed turn's request carried its tool call and result.
+After a `SIGKILL` of `uhpd` instead, the same Claude Code ran on unsupervised for about 40
+seconds, finished its model call, saved it and exited; the next start marked the task
+interrupted, and the resume carried that turn too.
+
 ## Previous result: 68/111, before questions were claimed
 
 ```
@@ -273,9 +305,9 @@ that moved the pin:
 | Harnesses §5.1: refuse an unknown field and a default model the base does not run, with `422`; a harness read and sent back saves | Unknown fields were ignored behind a `200`, and a read harness sent back lost every camelCase field. Fixed, for requests on `2026-10-19`; earlier versions keep their own answers |
 | Errors §3: `model_not_available` for a harness write, apart from the task's `model_unavailable` | The right refusal, under the task's code. Now the harness write's own code on `2026-10-19` |
 | Sessions §3: each turn SHOULD carry `completed_at` | Not answered. Now answered, `null` while the turn runs |
-| Tasks §3.3: a server without `resume` SHOULD refuse a `resume` item | Already refused as an unknown item type; the message now names the capability |
+| Tasks §3.3: a server without `resume` SHOULD refuse a `resume` item | Already refused as an unknown item type; the message now names the capability. Since implemented: `resume` is reported `true` |
 | The schema went from 25 objects to 99, and one pattern uses a lookahead | `uhp` models all 99 (ADR-0002, amended); `internal/re2schema` lets Go's validator compile the schema |
-| Errors §3 gained 29 codes | All 29 are in `uhp/error.go`; this server emits one of them, `model_not_available` |
+| Errors §3 gained 29 codes | All 29 are in `uhp/error.go`; this server emitted one of them, `model_not_available`. Since then it emits five: the three refusals of an answer and `resume_not_pending` as well |
 
 Nothing else in the four versions applies to a server that does not offer the optional
 capabilities, and this one serves all five versions from one code path, `2026-10-19` by default.
@@ -897,15 +929,15 @@ as a `function_call` item and its result as a `function_call_output`; `codex`, `
 a call's edge and nothing more, and each needs a capture of its own before it reads more. T-12
 measures only the harness the gate names, so a green run says nothing about those four.
 
-**Eight of the nine optional capabilities of `2026-09-12` through `2026-10-19` are not
+**Seven of the nine optional capabilities of `2026-09-12` through `2026-10-19` are not
 implemented.** Plugins, Environments and Memories are whole chapters; session branching,
-`resume`, imported history, an idempotent harness create and harness retirement are
-capabilities inside chapters this server does implement. Each is optional at every class, each
-is reported `false`, and the `uhp` package models every object they define, so a Go client of
-another server can use them. They are features still open, not conditions of being current —
-41 of the suite's checks, every one not claimed rather than failed. The ninth, questions for
-the person, is implemented, on `claude-code`, which is the one base that can be given the
-`ask_user` tool; the other four ask in prose. `GET /v1/bases` and `If-Match` on a harness
+imported history, an idempotent harness create and harness retirement are capabilities inside
+chapters this server does implement. Each is optional at every class, each is reported
+`false`, and the `uhp` package models every object they define, so a Go client of another
+server can use them. They are features still open, not conditions of being current — 40 of
+the suite's checks, every one not claimed rather than failed. The other two are implemented:
+questions for the person, on `claude-code`, which is the one base that can be given the
+`ask_user` tool (the other four ask in prose), and `resume`, on every base. `GET /v1/bases` and `If-Match` on a harness
 update are MAYs this server does not serve either.
 
 No check in the suite is now unmeasured or failing. The table that stood here listed
@@ -1114,14 +1146,16 @@ this is the table that says which:
 | `provider_error` | adapter failures are all reported as `harness_error` | adapters distinguish an upstream refusal |
 | `preview_failed` | `/pdf` always answers `501 preview_unavailable`; no conversion is attempted | conversion is implemented |
 
-Twenty-eight more joined the list with `2026-10-19`, and are unreachable for one reason
-between them: they answer features this server does not have. Twenty-six belong to
-capabilities it reports false — plugins, environments, memories, branching, questions,
-resume, an idempotent harness create and harness retirement — and two to MAYs it does not
-serve: `precondition_failed`, for `If-Match` on a harness update, and `header_not_allowed`,
-for header declarations on a harness, which Errors §3 names and no other chapter of
-`2026-10-19` defines. The twenty-ninth new code, `model_not_available`, is reachable: it is
-what a harness write on `2026-10-19` answers for a default model its base does not run.
+Twenty-four more joined the list with `2026-10-19`, and are unreachable for one reason
+between them: they answer features this server does not have. Twenty-two belong to
+capabilities it reports false — plugins, environments, memories, branching, an idempotent
+harness create and harness retirement — and two to MAYs it does not serve:
+`precondition_failed`, for `If-Match` on a harness update, and `header_not_allowed`, for
+header declarations on a harness, which Errors §3 names and no other chapter of `2026-10-19`
+defines. The other five new codes are reachable: `model_not_available`, what a harness write
+on `2026-10-19` answers for a default model its base does not run; the three refusals of an
+answer to a question (`input_not_pending`, `input_request_expired`, `input_response_invalid`);
+and `resume_not_pending`.
 
 Most of these are not defects — `rate_limited` and `quota_exhausted` are not MUSTs, and
 `preview_failed` is the honest answer for a server that does not convert. What was wrong

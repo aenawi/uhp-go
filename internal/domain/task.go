@@ -149,6 +149,17 @@ type Task struct {
 	// answered would then read as pending again and take a second answer.
 	InputRequestState string
 
+	// ResumeState is what became of this task once it was interrupted (Tasks
+	// §3.3): empty while it can still be resumed, and one of the Resume*
+	// states once a later task in the session has run. A task that was not
+	// interrupted never has one.
+	//
+	// Kept on the interrupted task for the reason InputRequestState is: the
+	// session's newest task can go backwards, when a later task sent with
+	// `store: false` is deleted as it ends, and the turn it resumed would then
+	// read as resumable again and be resumed twice.
+	ResumeState string
+
 	// UpdatedAt is internal too — the response object has no such field. It is
 	// a time.Time where the embedded CreatedAt is Unix seconds, because only
 	// one of the two has a wire format to match.
@@ -350,6 +361,23 @@ const (
 	// when there was nothing left standing to void.
 	InputRequestExpired = "expired"
 )
+
+// What became of an interrupted task; see [Task].ResumeState.
+const (
+	// ResumeResumed: a later task resumed it, with a `resume` item.
+	ResumeResumed = "resumed"
+	// ResumePassedOver: a later task ran in the session with anything else,
+	// which Tasks §3.3 treats as a normal task that leaves the cut turn behind.
+	ResumePassedOver = "passed_over"
+)
+
+// Interrupted reports whether this task is one the server itself cut short — a
+// restart, a crash, a shutdown — rather than one that failed on its own (Tasks
+// §3.3): `failed`, with error.detail.reason `interrupted`. A budget stop, a
+// question and a client's cancel are none of them.
+func (t *Task) Interrupted() bool {
+	return t.Status == uhp.StatusFailed && t.Error != nil && t.Error.Detail["reason"] == uhp.ReasonInterrupted
+}
 
 // InputRequest returns the question this task ended on — its last
 // `input_request` item — or nil when it ended on none. Only an `incomplete`

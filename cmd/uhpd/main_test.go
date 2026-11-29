@@ -7,13 +7,17 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/domain"
+	"github.com/aenawi/uhp-go/internal/harness"
 	"github.com/aenawi/uhp-go/internal/service"
 	"github.com/aenawi/uhp-go/internal/store"
 	"github.com/aenawi/uhp-go/uhp"
+	"github.com/aenawi/uhp-go/uhp/uhpgo"
 )
 
 // capture returns a logger and the lines it wrote, decoded.
@@ -143,5 +147,94 @@ func TestUhpdServesTheQuestionToolWhenAskedTo(t *testing.T) {
 		if handled, _ := serveAskUser(args, strings.NewReader(""), &out, &errs); handled {
 			t.Errorf("serveAskUser(%v) took over", args)
 		}
+	}
+}
+
+// untilStopped is a harness whose run lasts until it is stopped, as a long job
+// does when the process supervising it is told to shut down.
+type untilStopped struct {
+	mu      sync.Mutex
+	stop    map[string]context.CancelFunc
+	started chan struct{}
+}
+
+func (a *untilStopped) Info() uhpgo.Harness {
+	return uhpgo.Harness{
+		Harness:      uhp.Harness{ID: "chrn_long", Base: "long", Object: "harness", Name: "Long"},
+		Capabilities: []uhpgo.Capability{uhpgo.CapSessions, uhpgo.CapCancellation},
+		Status:       uhpgo.HarnessReady,
+	}
+}
+
+func (a *untilStopped) HealthCheck(context.Context) error { return nil }
+
+func (a *untilStopped) Run(ctx context.Context, req harness.RunRequest) (<-chan harness.RunUpdate, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	a.stop[req.TaskID] = cancel
+	a.mu.Unlock()
+	ch := make(chan harness.RunUpdate, 1)
+	go func() {
+		defer close(ch)
+		close(a.started)
+		<-runCtx.Done()
+		ch <- harness.RunUpdate{Type: harness.UpdateCancelled}
+	}()
+	return ch, nil
+}
+
+func (a *untilStopped) Cancel(_ context.Context, taskID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c, ok := a.stop[taskID]; ok {
+		c()
+	}
+	return nil
+}
+
+// httpStopped is an HTTP server's shutdown that has already finished.
+func httpStopped() <-chan error {
+	done := make(chan error, 1)
+	done <- nil
+	return done
+}
+
+// A stopping uhpd cuts its running tasks short and says so, once, at WARN: an
+// operator reading the log after a deploy is looking for that line. Nothing is
+// said when nothing was running.
+func TestStoppingCutsRunningTasksShortAndSaysSo(t *testing.T) {
+	log, lines := capture()
+	idle := service.NewTaskService(harness.NewRegistry(), store.NewMemoryStore(), log)
+	drainRuns(context.Background(), idle, httpStopped(), log)
+	if got := lines(t); len(got) != 0 {
+		t.Fatalf("an idle drain logged %v", got)
+	}
+
+	a := &untilStopped{stop: make(map[string]context.CancelFunc), started: make(chan struct{})}
+	reg := harness.NewRegistry()
+	reg.Register(a)
+	s := store.NewMemoryStore()
+	tasks := service.NewTaskService(reg, s, log)
+	task, _, err := tasks.StartTask(context.Background(), service.CreateTaskRequest{Input: "a long job", HarnessID: "chrn_long"})
+	if err != nil {
+		t.Fatalf("StartTask: %v", err)
+	}
+	<-a.started
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	drainRuns(ctx, tasks, httpStopped(), log)
+
+	var warned bool
+	for _, rec := range lines(t) {
+		if rec["level"] == "WARN" && strings.Contains(rec["msg"].(string), "can be resumed") && rec["count"] == float64(1) {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no WARN line counting the cut task: %v", lines(t))
+	}
+	got, err := tasks.GetTask(context.Background(), task.ID)
+	if err != nil || got.Status != uhp.StatusFailed || got.Error == nil || got.Error.Detail["reason"] != uhp.ReasonInterrupted {
+		t.Errorf("the task reads %v (%v), want failed and interrupted", got, err)
 	}
 }

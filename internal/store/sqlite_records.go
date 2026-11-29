@@ -62,6 +62,9 @@ type taskRecord struct {
 	// over, and what became of the one it ended on.
 	VoidedInputRequests []string `json:"voided_input_requests,omitempty"`
 	InputRequestState   string   `json:"input_request_state,omitempty"`
+
+	// What became of this task once it was interrupted (Tasks §3.3).
+	ResumeState string `json:"resume_state,omitempty"`
 }
 
 // artifactRecord is domain.Artifact's fields rather than its wire object, which
@@ -165,6 +168,7 @@ func encodeTask(t *domain.Task) (string, error) {
 
 		VoidedInputRequests: t.VoidedInputRequests,
 		InputRequestState:   t.InputRequestState,
+		ResumeState:         t.ResumeState,
 	}
 	if t.Artifacts != nil {
 		rec.Artifacts = make([]artifactRecord, len(t.Artifacts))
@@ -218,6 +222,7 @@ func decodeTask(id, data string) (*domain.Task, error) {
 
 		VoidedInputRequests: rec.VoidedInputRequests,
 		InputRequestState:   rec.InputRequestState,
+		ResumeState:         rec.ResumeState,
 	}
 	if rec.Artifacts != nil {
 		task.Artifacts = make([]domain.Artifact, len(rec.Artifacts))

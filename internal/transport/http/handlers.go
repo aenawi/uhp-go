@@ -361,6 +361,33 @@ func answerRefused(w http.ResponseWriter, r *http.Request, input parsedInput, pr
 	return false
 }
 
+// resumeRefused writes the refusals a `resume` meets before the service sees
+// it, and reports whether it wrote one. Both are 400s about the body; the one
+// about the turn it names is the service's (writeResumeError).
+func resumeRefused(w http.ResponseWriter, r *http.Request, input parsedInput, previous string) bool {
+	if input.Resume == nil {
+		return false
+	}
+	// Resuming arrived in 2026-10-19, and so did the item. A request served
+	// in an earlier version is refused it, as every request was before this
+	// server could resume anything (ADR-0011).
+	if !servedAtLeast(r, resumeVersion) {
+		writeErrorParam(w, http.StatusBadRequest, typeInvalidRequest, "invalid_input",
+			"input item type \"resume\" arrived in UHP "+resumeVersion+", and this request is "+
+				"served in "+servedVersion(r), "input[0]")
+		return true
+	}
+	// Tasks §3.3: a resume carries on the response previous_response_id
+	// names. Without it there is nothing to carry on.
+	if previous == "" {
+		writeErrorParam(w, http.StatusBadRequest, typeInvalidRequest, "invalid_input",
+			"a resume carries on a response this server cut short; name that response in "+
+				"previous_response_id", "previous_response_id")
+		return true
+	}
+	return false
+}
+
 // maxIdempotencyKeyBytes bounds the `Idempotency-Key` header.
 //
 // The specification leaves the key opaque and says nothing about its length,
@@ -517,6 +544,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if answerRefused(w, r, input, body.PreviousResponseID) {
 		return
 	}
+	if resumeRefused(w, r, input, body.PreviousResponseID) {
+		return
+	}
 	// Absent is not invalid. Tasks §1.2: "If `harness_id` is absent, the server
 	// MUST use a default harness and MUST report which one it used in the
 	// response `metadata`." This used to refuse with `invalid_input`, which
@@ -540,6 +570,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Store:              body.Store,
 		IgnoredFields:      ignoredFields(present),
 		Answer:             input.Answer,
+		Resume:             input.Resume,
 		// Questions arrived in 2026-10-19 (Tasks §3.2), and a request served
 		// in an earlier version runs as that version's tasks did: it is not
 		// given the question tool, and an agent that needs to ask does so in
@@ -547,7 +578,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		WithoutQuestions: !servedAtLeast(r, questionsVersion),
 	})
 	if err != nil {
-		if writeAnswerError(w, err, input.AnswerParam) {
+		if writeAnswerError(w, err, input.AnswerParam) || writeResumeError(w, err) {
 			return
 		}
 		writeServiceError(w, err)

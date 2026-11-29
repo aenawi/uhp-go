@@ -341,15 +341,35 @@ ADR-0007's: a grant may be per-base, a bound may not.
 
 ### When the server restarts mid-task
 
-A run lives in the process that started it, so a restart — a crash, a deploy, a signal —
-ends every task that was running. Before anything is served, `uhpd` finds the tasks the
-last process left `in_progress` and settles them as Lifecycle §3 (2026-10-19) says a turn
-the server cut short is reported: `failed`, with an error that says why.
+A run lives in the process that started it — its supervisor, its event log and the pipes to
+its harness all do — so a process that stops ends every task it was running. What it leaves
+behind is a task a client can carry on with a `resume` item (Tasks §3.3), and how it gets
+there depends on how the process stopped.
+
+**A stop drains.** On `SIGTERM` or `SIGINT`, `uhpd` closes its listener, so nothing new
+arrives, and cuts every running task short: its harness is sent `SIGTERM`, which a CLI
+handles by saving its own session, and is killed only if it has not exited within five
+seconds. Each task is settled as Lifecycle §3 (2026-10-19) says a turn the server cut short
+is reported — `failed`, with an error that says why — on its stream as well as in the store,
+so a client following it is told before the connection closes. `uhpd` waits up to 15 seconds
+for its runs and requests, then exits; a run still going then is settled by the next start.
+The log says how many it cut short, at `WARN`:
+
+```text
+level=WARN msg="tasks running at shutdown were cut short; each can be resumed" count=1
+```
+
+**A crash is settled at the next start.** After a `SIGKILL`, an out-of-memory kill or a power
+cut nothing ran at the moment the process died, so before anything is served the next `uhpd`
+finds the tasks the last one left `in_progress` and settles them the same way, logging how
+many at `WARN`. One thing a crash loses that a drain keeps: a turn's files are recorded when the
+turn ends, so the files a crashed turn wrote are on disk, and in front of the agent that resumes
+it, but are listed as nobody's until a later turn changes them.
 
 ```jsonc
 { "status": "failed",
   "error": { "type": "harness_error", "code": "harness_error",
-             "message": "This task stopped before it finished because the server running it restarted. …",
+             "message": "This task stopped before it finished because the server running it stopped or restarted. …",
              "detail": { "reason": "interrupted", "workspace": "kept", "effects_may_repeat": true } } }
 ```
 
@@ -359,11 +379,29 @@ the server cut short is reported: `failed`, with an error that says why.
 - `effects_may_repeat` is always `true`. Nothing records whether a tool call was in flight
   at the cut, so a tool with an outside effect may have run.
 - A task sent with `store: false` is deleted instead: its record existed only for the run,
-  and the one answer it was owed went with the process.
+  and the one answer it was owed went with the process. A drain delivers that answer on the
+  task's stream before it goes.
 
-The log says how many it settled, at `WARN`. To carry on, send a new task with
-`previous_response_id` set to the interrupted one; the session and its files are there.
-This server does not offer Tasks §3.3's `resume` item (`capabilities.resume` is false).
+To carry on, send a `resume` item chained on the interrupted task; the harness is told it was
+cut off and resumed into its own session, and the session's files are there — see
+[Resuming an interrupted turn](api.md#resuming-an-interrupted-turn). A new task with
+`previous_response_id` works too, and leaves the cut turn behind.
+
+**Stop `uhpd`, not its process group.** Each harness CLI runs in a process group of its own,
+so the drain is what stops it. Under `systemd`, use `KillMode=mixed`: `SIGTERM` goes to `uhpd`
+alone, and anything still running when `TimeoutStopSec` is up is killed. The default,
+`KillMode=control-group`, sends `SIGTERM` to every process at once, so a CLI may exit before
+`uhpd` has begun to drain, and its task is then reported as a failure of the harness rather
+than as interrupted. `docker stop` signals the container's first process, which is `uhpd` in
+this repository's image; its default ten-second grace covers a drain of CLIs that exit on
+`SIGTERM`, and `--time` widens it.
+
+**After a crash a CLI may still be running.** Killing `uhpd` with `SIGKILL` leaves its CLIs
+running, unsupervised, until they next write to a pipe nobody reads. Measured on Claude Code
+2.1.332: a run killed mid-answer finished its model call — 40 seconds of it — saved it, and
+only then exited. Until it has, it can still be working in the session's directory, so resume
+once it has stopped. A `systemd` unit restarted after a crash, or a container, stops it for
+you; a `uhpd` run by hand in a terminal does not.
 
 **One `uhpd` per database.** The sweep treats every `in_progress` row as orphaned, which is
 right only when no other process is running tasks against the same store. That was already

@@ -45,6 +45,13 @@ type parsedInput struct {
 	// AnswerParam is where in `input` the answer stood, for a refusal's
 	// `param`.
 	AnswerParam string
+
+	// Resume is the request's one `resume` item, carrying on the turn the
+	// previous response was when the server cut it short (Tasks §3.3), or nil.
+	// It stands alone in `input`, so Text and Attachments are empty beside it,
+	// and what the harness reads of it is composed by the service, which
+	// alone knows the turn it carries on.
+	Resume *service.Resume
 }
 
 // badInputError is returned for anything a client can fix by sending a
@@ -99,7 +106,14 @@ func parseInput(raw json.RawMessage) (parsedInput, error) {
 		// task was not created with.
 		out.Items = append(out.Items, append(json.RawMessage(nil), rawItem...))
 	}
-	if strings.TrimSpace(out.Text) == "" && len(out.Attachments) == 0 && out.Answer == nil {
+	// Tasks §3.3: a resume is the only item of its request. Checked once every
+	// item has been read, so a second resume is refused as that, and anything
+	// else beside one — a message, a file, an answer — as this.
+	if out.Resume != nil && len(items) > 1 {
+		return parsedInput{}, badInput("input",
+			"a resume stands alone in 'input': send it as the only item, with nothing beside it (Tasks §3.3)")
+	}
+	if strings.TrimSpace(out.Text) == "" && len(out.Attachments) == 0 && out.Answer == nil && out.Resume == nil {
 		return parsedInput{}, badInput("input", "field 'input' carries neither text nor a file")
 	}
 	return out, nil
@@ -150,6 +164,10 @@ type inputItem struct {
 	// that would not decode.
 	InputRequestID string          `json:"input_request_id"`
 	Answer         json.RawMessage `json:"answer"`
+
+	// resume. Left raw for the reason the answer is: a note that is not a
+	// string is refused for being that, not as a body that would not decode.
+	Note json.RawMessage `json:"note"`
 }
 
 func readItem(raw json.RawMessage, param string, out *parsedInput) error {
@@ -176,6 +194,10 @@ func readItem(raw json.RawMessage, param string, out *parsedInput) error {
 	// pass the question over and be stored, answer and all, as it was sent.
 	if item.Type == "input_response" && len(item.Content) > 0 {
 		return badInput(param, "an input_response carries its answer in 'answer' and has no 'content'")
+	}
+	// The same for a resume, whose words for the harness are its note.
+	if item.Type == "resume" && len(item.Content) > 0 {
+		return badInput(param, "a resume carries the person's words in 'note' and has no 'content'")
 	}
 
 	// A message item carries its parts in `content`, which is itself either a
@@ -210,6 +232,9 @@ func readContent(raw json.RawMessage, param string, out *parsedInput) error {
 		// would be the person's words and an answer at once.
 		if p.Type == "input_response" {
 			return badInput(partParam, "an input_response stands in 'input' on its own, not inside a message")
+		}
+		if p.Type == "resume" {
+			return badInput(partParam, "a resume stands in 'input' on its own, not inside a message")
 		}
 		if err := readPart(p, partParam, out); err != nil {
 			return err
@@ -274,14 +299,24 @@ func readPart(p inputItem, param string, out *parsedInput) error {
 		out.AnswerParam = param
 		return nil
 
-	// The other item 2026-10-19 added is refused like any type this server
-	// does not read, with the reason named, because it is for a capability
-	// this server reports false. Tasks §3.3 asks exactly this of a server
-	// without `resume` (a SHOULD): refuse the item rather than read it as an
-	// empty or an ordinary task.
+	// A request to carry on the turn the previous response was when this
+	// server cut it short (Tasks §3.3). Read here and checked by the service,
+	// which knows whether that turn was interrupted and is still waiting to
+	// be carried on. What the body alone decides is decided here: a second
+	// resume, and a note that is not text. That it stands alone is checked
+	// once every item is read (parseInput).
 	case "resume":
-		return badInput(param, "input item type \"resume\" continues a turn the server cut short, "+
-			"and this server reports the resume capability false (Tasks §3.3)")
+		if out.Resume != nil {
+			return badInput(param, "a request carries at most one resume (Tasks §3.3)")
+		}
+		var note string
+		if len(p.Note) > 0 && string(p.Note) != "null" {
+			if err := json.Unmarshal(p.Note, &note); err != nil {
+				return badInput(param+".note", "a resume's note is the person's words, as a string")
+			}
+		}
+		out.Resume = &service.Resume{Note: note}
+		return nil
 
 	default:
 		return badInput(param, "input item type %q is not supported", p.Type)

@@ -123,6 +123,7 @@ func sampleTask(id, sessionID string, created time.Time) *domain.Task {
 
 		VoidedInputRequests: []string{"inreq_earlier"},
 		InputRequestState:   domain.InputRequestAnswered,
+		ResumeState:         domain.ResumeResumed,
 	}
 }
 
@@ -248,6 +249,9 @@ func assertTaskEqual(t *testing.T, want, got *domain.Task) {
 	if len(got.VoidedInputRequests) != 1 || got.VoidedInputRequests[0] != want.VoidedInputRequests[0] ||
 		got.InputRequestState != want.InputRequestState {
 		t.Fatalf("question bookkeeping differs: got voided=%v state=%q", got.VoidedInputRequests, got.InputRequestState)
+	}
+	if got.ResumeState != want.ResumeState {
+		t.Fatalf("resume bookkeeping differs: got %q want %q", got.ResumeState, want.ResumeState)
 	}
 	if len(got.Artifacts) != len(want.Artifacts) {
 		t.Fatalf("artifact count differs: got %d", len(got.Artifacts))

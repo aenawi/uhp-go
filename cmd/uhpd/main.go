@@ -418,10 +418,50 @@ func main() {
 		}
 	case <-ctx.Done():
 		log.Info("shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			log.Error("shutdown", "error", err)
-		}
+		// The listener closes first, so nothing new arrives, and the runs are
+		// drained while the requests already in flight finish: a stream
+		// following a run is answered with its interrupted ending, and only
+		// then can the server's shutdown complete.
+		stopped := make(chan error, 1)
+		go func() { stopped <- httpServer.Shutdown(shutdownCtx) }()
+		drainRuns(shutdownCtx, taskService, stopped, log)
+	}
+}
+
+// shutdownGrace is how long a stopping uhpd waits for its runs and requests.
+// A run that is stopped gently and does not exit is killed five seconds later
+// and its pipes are closed five after that, so ten seconds sees every run end;
+// the rest is room for the requests that were following them. A run still
+// going when it is up is settled by the next process at boot.
+const shutdownGrace = 15 * time.Second
+
+// drainRuns cuts short every task this process is running as it stops (Tasks
+// §3.3): each is stopped gently and settled interrupted, so a client can carry
+// it on with a resume once the server is back, and no harness CLI outlives the
+// process that was supervising it. See service.TaskService.Drain.
+//
+// It drains twice. The first pass runs while the HTTP server finishes the
+// requests in flight, because a stream following a run ends only when the run
+// does. The second runs once `stopped` says the HTTP server is done, when no
+// request is left that could start a run: one started after the first pass
+// looked — a `background` request, whose handler answers at once — was cut
+// short as it registered, and the second pass waits for it to end.
+func drainRuns(ctx context.Context, tasks *service.TaskService, stopped <-chan error, log *slog.Logger) {
+	tasks.Drain(ctx)
+	if err := <-stopped; err != nil {
+		log.Error("shutdown", "error", err)
+	}
+	interrupted, left := tasks.Drain(ctx)
+	if interrupted > 0 {
+		// Warn, as the boot-time sweep does: each was somebody's task, and an
+		// operator reading the log after a deploy is looking for this line.
+		log.Warn("tasks running at shutdown were cut short; each can be resumed",
+			"count", interrupted)
+	}
+	if left > 0 {
+		log.Error("tasks still running when the shutdown grace ran out; the next start marks them interrupted",
+			"count", left)
 	}
 }

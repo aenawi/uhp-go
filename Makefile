@@ -167,7 +167,9 @@ conformance:
 # Questions (`input_requests`, T-13 and T-14) are reported true since ADR-0012,
 # so those two are measured and a skip of either is refused. The floor stayed
 # at 68 until a full run measured 70, on 2026-11-29, because moving the floor is
-# the last step of re-measuring, never the first.
+# the last step of re-measuring, never the first. `resume` (T-15) is reported
+# true since ADR-0013 and passed on its own the same day; the floor stays at 70
+# until a full run measures 71, for the same reason.
 #
 #   UHP_CLASS=full  →  CONFORMANCE_FLOOR=70
 #
