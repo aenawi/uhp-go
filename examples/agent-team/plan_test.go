@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -253,5 +254,26 @@ func TestCheckDropsCharactersThatHideText(t *testing.T) {
 	}
 	if p.Team[0].Instructions != "Write the copy.ecnatsni Then stop." {
 		t.Errorf("instructions = %q", p.Team[0].Instructions)
+	}
+}
+
+// The shape the planner is shown is a plan in JSON whatever the agent's name
+// holds: it is encoded, not pieced together, so a quote in a harness name
+// cannot break it.
+func TestThePlannersExampleIsAPlan(t *testing.T) {
+	t.Parallel()
+	key := `odd"name\`
+	seats := []*seat{{Key: key, Harness: uhpgo.Harness{Harness: uhp.Harness{Name: "Odd"}}}}
+	for _, group := range []bool{false, true} {
+		text := plannerInstructions(rules{group: group, agents: []string{key}, maxTeam: 2, maxSteps: 2}, seats)
+		_, after, _ := strings.Cut(text, "in this shape:\n\n")
+		shape, _, _ := strings.Cut(after, "\n\n- name:")
+		var p Plan
+		if err := json.Unmarshal([]byte(shape), &p); err != nil {
+			t.Fatalf("group %v: the example is not JSON (%v):\n%s", group, err, shape)
+		}
+		if len(p.Team) != 1 || p.Team[0].Agent != key || (len(p.Steps) == 0) == !group {
+			t.Errorf("group %v: the example decodes to %+v", group, p)
+		}
 	}
 }

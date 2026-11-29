@@ -363,27 +363,21 @@ func plannerInstructions(r rules, seats []*seat) string {
 		b.WriteString("\nWhere one teammate checks another's work, put the two on different agents.\n\n")
 	}
 
-	b.WriteString("Answer with one JSON object and nothing else, in this shape:\n\n")
-	b.WriteString(`{
-  "team": [
-    {
-      "name": "researcher",
-      "role": "Market researcher",
-      "agent": ` + jsonString(seats[0].Key) + `,
-      "instructions": "Written to the teammate, as you: who it is, what it is good at, how it works, and what good work looks like."
-    }
-  ]`)
-	if r.group {
-		b.WriteString("\n}\n\n")
-	} else {
-		b.WriteString(`,
-  "steps": [
-    {"teammate": "researcher", "task": "What to do, which files to read, and which files to write, by name."}
-  ]
-}
-
-`)
+	// The shape is a plan, encoded the way a plan is decoded, so the example
+	// is valid JSON whatever the agent's name holds.
+	example := Plan{Team: []Teammate{{
+		Name: "researcher", Role: "Market researcher", Agent: seats[0].Key,
+		Instructions: "Written to the teammate, as you: who it is, what it is good at, how it works, " +
+			"and what good work looks like.",
+	}}}
+	if !r.group {
+		example.Steps = []Step{{Teammate: "researcher",
+			Task: "What to do, which files to read, and which files to write, by name."}}
 	}
+	shape, _ := json.MarshalIndent(example, "", "  ") // strings and slices of them always encode
+	b.WriteString("Answer with one JSON object and nothing else, in this shape:\n\n")
+	b.Write(shape)
+	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "- name: lower case letters and digits, with single hyphens between words, starting with a "+
 		"letter, at most %d characters, and different for each teammate. Not %s.\n", maxNameLen,
 		strings.Join(reserved, ", "))
@@ -393,12 +387,6 @@ func plannerInstructions(r rules, seats []*seat) string {
 		fmt.Fprintf(&b, "- task: at most %d characters.\n", maxTaskLen)
 	}
 	return b.String()
-}
-
-// jsonString is s as a JSON string, quotes and all.
-func jsonString(s string) string {
-	data, _ := json.Marshal(s) // a string always marshals
-	return string(data)
 }
 
 // repairText is the one repair turn: what was wrong with the plan, sent back
