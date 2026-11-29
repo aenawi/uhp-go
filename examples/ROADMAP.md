@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 7 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/), [`bakeoff`](bakeoff/) and [`agent-team`](agent-team/), which is all of Phase 1, and [`approval-gate`](approval-gate/), the first of Phase 2. Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 8 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/), [`bakeoff`](bakeoff/) and [`agent-team`](agent-team/), which is all of Phase 1, and [`approval-gate`](approval-gate/) and [`survive-a-restart`](survive-a-restart/), the first two of Phase 2. Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -18,7 +18,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | [built](bakeoff/) | [#135](https://github.com/aenawi/uhp-go/issues/135) |
 | 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | [built](agent-team/) | [#136](https://github.com/aenawi/uhp-go/issues/136) |
 | 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | [built](approval-gate/) | [#137](https://github.com/aenawi/uhp-go/issues/137) |
-| 8 | [`survive-a-restart`](#8-survive-a-restart) | A long job that carries on after the server restarts | 2 | M | blocked: `resume` | [#138](https://github.com/aenawi/uhp-go/issues/138) |
+| 8 | [`survive-a-restart`](#8-survive-a-restart) | A long job that carries on after the server restarts | 2 | M | [built](survive-a-restart/) | [#138](https://github.com/aenawi/uhp-go/issues/138) |
 | 9 | [`fork-and-compare`](#9-fork-and-compare) | Try three fixes from the same point, keep the best | 2 | L | blocked: `session_branching` | [#139](https://github.com/aenawi/uhp-go/issues/139) |
 | 10 | [`import-a-chat`](#10-import-a-chat) | Start a task from a conversation held elsewhere | 2 | S | blocked: `input_history` | [#140](https://github.com/aenawi/uhp-go/issues/140) |
 | 11 | [`toolkit-install`](#11-toolkit-install) | Install skills and MCP servers as one package | 2 | M | blocked: `plugins` | [#141](https://github.com/aenawi/uhp-go/issues/141) |
@@ -406,7 +406,8 @@ example a launch kit: brief, then copy, then review.
 ## Phase 2: waits on server work
 
 `uhpd` reported eight capabilities `false` in `internal/transport/http/discovery.go` when this
-plan was written, and seven now that `input_requests` is built. **None of them is a setting.**
+plan was written, and six now that `input_requests` and `resume` are built. **None of them is a
+setting.**
 Each is a feature not built yet, and each is optional at every conformance class. (A ninth,
 `harness_retirement`, is false by choice: a deleted harness keeps its sessions.)
 HarnessRouter's own server reports all eight `true`, so every one of them can be built. They are
@@ -439,14 +440,22 @@ plan below is updated to match what was built, and the example's README has the 
 
 ### 8. survive-a-restart
 
+**Built:** [`examples/survive-a-restart`](survive-a-restart/), on `uhpd`'s new `resume`. The plan
+below is updated to match what was built, and the example's README has the detail.
+
 - **Capability:** `resume`. A `resume` item carries on a turn the server cut short (Tasks §3.3).
-- **Why it is off:** not built. The groundwork is in: a task that was running when the server
-  stopped is settled `failed`, with `error.detail.reason: "interrupted"`, instead of reading
-  `in_progress` for ever (`internal/service/interrupted.go`).
-- **What it takes:** accept `resume` beside `previous_response_id` on an interrupted turn, and
-  restart the harness on the same session, telling it it was cut off and passing the person's
-  note.
-- **The example:** an overnight job that carries on after a deploy restarts `uhpd`.
+- **The server work:** on `SIGTERM` or `SIGINT`, `uhpd` drains: it stops every running agent with
+  `SIGTERM`, so the CLI saves its session, and settles each task `failed` with
+  `error.detail.reason: "interrupted"`, on its stream as well as in the store. After a crash the
+  next start settles them, as before. A `resume` chained on such a response runs as a
+  continuation of the session, on the base's own resume, and the harness is told it was cut off,
+  what survived and the request it was working on, then the person's note. It is refused `409
+  resume_not_pending` once the turn was resumed or passed over. See
+  [ADR-0013](../docs/adr/0013-a-stop-drains-and-a-resume-carries-the-turn-on.md) and
+  [Resuming an interrupted turn](../docs/api.md#resuming-an-interrupted-turn).
+- **The example:** an overnight job that carries on after a deploy restarts `uhpd`. It follows the
+  job, waits for the server to come back, and resumes the cut turn with a note. The job is kept in
+  a state file, so the program can be stopped and pick the job up again too.
 
 ### 9. fork-and-compare
 
@@ -512,9 +521,9 @@ whose answer was lost, so a retried create cannot make two.
 ### A faster route to Phase 2
 
 The `uhp` client is meant to work against any conformant server, and it can already send
-`branch` and `uhp.Resume`. So `survive-a-restart` and `fork-and-compare` could be written
-against HarnessRouter Community Edition first, which reports those capabilities `true`
-(`approval-gate` no longer needs this route: `uhpd` reports `input_requests`). `toolkit-install`, `repo-fleet` and `remembering-support` would also
+`branch`. So `fork-and-compare` could be written against HarnessRouter Community Edition first,
+which reports that capability `true` (`approval-gate` and `survive-a-restart` no longer need this
+route: `uhpd` reports `input_requests` and `resume`). `toolkit-install`, `repo-fleet` and `remembering-support` would also
 need client calls first. The cost is that none of them could be checked against `uhpd` or in
 this repository's CI.
 
