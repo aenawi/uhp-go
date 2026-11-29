@@ -308,6 +308,7 @@ func copyTask(t *domain.Task) *domain.Task {
 	}
 	cp.Artifacts = copySlice(t.Artifacts)
 	cp.IgnoredFields = copySlice(t.IgnoredFields)
+	cp.VoidedInputRequests = copySlice(t.VoidedInputRequests)
 	// Each item is a byte slice, so copying the outer slice alone would still
 	// hand a reader the writer's bytes. Nothing mutates a stored item today —
 	// they are written once at creation — but this store's contract is that a
@@ -353,8 +354,7 @@ func copyOutputItem(item uhp.OutputItem) uhp.OutputItem {
 		item.Summary = summary
 	}
 	// An input_request's options are plain values, so copying the slice is a
-	// deep copy. Nothing here writes one yet; the copy is for the day
-	// something does, since this is the one function that has to know.
+	// deep copy.
 	item.Options = copySlice(item.Options)
 	return item
 }

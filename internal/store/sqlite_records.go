@@ -57,6 +57,11 @@ type taskRecord struct {
 	MaxStep *int `json:"max_step"`
 
 	IgnoredFields []string `json:"ignored_fields"`
+
+	// The question bookkeeping of Tasks §3.2: the question this task passed
+	// over, and what became of the one it ended on.
+	VoidedInputRequests []string `json:"voided_input_requests,omitempty"`
+	InputRequestState   string   `json:"input_request_state,omitempty"`
 }
 
 // artifactRecord is domain.Artifact's fields rather than its wire object, which
@@ -157,6 +162,9 @@ func encodeTask(t *domain.Task) (string, error) {
 		TimeoutSeconds:     t.TimeoutSeconds,
 		MaxStep:            t.MaxStep,
 		IgnoredFields:      t.IgnoredFields,
+
+		VoidedInputRequests: t.VoidedInputRequests,
+		InputRequestState:   t.InputRequestState,
 	}
 	if t.Artifacts != nil {
 		rec.Artifacts = make([]artifactRecord, len(t.Artifacts))
@@ -207,6 +215,9 @@ func decodeTask(id, data string) (*domain.Task, error) {
 		TimeoutSeconds:  rec.TimeoutSeconds,
 		MaxStep:         rec.MaxStep,
 		IgnoredFields:   rec.IgnoredFields,
+
+		VoidedInputRequests: rec.VoidedInputRequests,
+		InputRequestState:   rec.InputRequestState,
 	}
 	if rec.Artifacts != nil {
 		task.Artifacts = make([]domain.Artifact, len(rec.Artifacts))

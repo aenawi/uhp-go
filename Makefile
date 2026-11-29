@@ -158,13 +158,18 @@ conformance:
 # 41 core, 9 extended (X-09 joined in 2026.9.12) and 18 of the 61 full checks.
 # The other 43 full checks belong to capabilities the specification makes
 # optional at every class — plugins, environments, memories, branching,
-# questions, resume, an idempotent harness create — which this server reports
-# false, so each skips on it; check-conformance.py accepts exactly those skips,
-# as not claimed, when it is given the server's discovery document. Point
-# UHP_CLASS at a higher class without raising this and the gate keeps defending
-# 41 while reporting on 111, which is a gate that cannot fail.
+# questions, resume, an idempotent harness create — which this server reported
+# false at that run, so each skipped on it; check-conformance.py accepts exactly
+# those skips, as not claimed, when it is given the server's discovery document.
+# Point UHP_CLASS at a higher class without raising this and the gate keeps
+# defending 41 while reporting on 111, which is a gate that cannot fail.
 #
-#   UHP_CLASS=full  →  CONFORMANCE_FLOOR=68
+# Questions (`input_requests`, T-13 and T-14) are reported true since ADR-0012,
+# so those two are measured and a skip of either is refused. A green full run is
+# 70 from then on; 68 stays the floor until a run has measured 70, because
+# moving the floor is the last step of re-measuring, never the first.
+#
+#   UHP_CLASS=full  →  CONFORMANCE_FLOOR=68   (70 once measured)
 #
 # Both denominators moved under a floor that did not, which is the failure this
 # comment now exists to prevent. The suite grew by ten checks upstream and the

@@ -136,6 +136,15 @@ type TaskService struct {
 	// means nothing was configured, and DefaultHarness falls back to the sole
 	// ready harness — see there for why "sole" is the only safe guess.
 	defaultHarnessID string
+
+	// askTool starts the ask_user tool a harness puts a question to the person
+	// with (Tasks §3.2), or is nil on a deployment where no task can ask. See
+	// questions.go.
+	askTool *AskTool
+
+	// secrets is every secret answer given in a session this process has run,
+	// masked in each later turn of that session. See secretBook.
+	secrets *secretBook
 }
 
 func NewTaskService(reg Registry, store Store, log *slog.Logger, opts ...Option) *TaskService {
@@ -149,6 +158,7 @@ func NewTaskService(reg Registry, store Store, log *slog.Logger, opts ...Option)
 		maxConcurrentRuns: DefaultMaxConcurrentRuns,
 		taskBudget:        DefaultTaskBudget,
 		idempotency:       newIdempotencyKeys(),
+		secrets:           newSecretBook(),
 	}
 	for _, o := range opts {
 		o(s)
@@ -306,6 +316,18 @@ type CreateTaskRequest struct {
 	// rather than this package's, because only the transport sees the raw body
 	// and can tell a field that was sent from one that was never mentioned.
 	IgnoredFields []string
+
+	// Answer is the request's `input_response` item, answering the question
+	// the response named in PreviousResponseID ended on (Tasks §3.2), or nil.
+	// Input then holds only what the rest of the request said, and the answer
+	// reaches the harness by the text questionInput composes.
+	Answer *Answer
+
+	// WithoutQuestions is a request served in a protocol version from before
+	// questions for the person (Tasks §3.2 arrived in 2026-10-19). Its task is
+	// not given the question tool, so it runs as every task in that version
+	// did: an agent that needs to ask does so in prose, and completes.
+	WithoutQuestions bool
 }
 
 // StartTask starts a task, or — for a repeated idempotency key — returns the
@@ -400,6 +422,17 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 		}
 	}
 
+	// A continuation holds its session until its run is registered, so two
+	// requests cannot both find the session free and both start in it — and
+	// so the question it may settle is read and settled by one request alone.
+	// The claim is released when this returns, by when a started run makes
+	// the session busy to everyone else.
+	turn, releaseSession, err := s.beginTurn(ctx, req, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer releaseSession()
+
 	// The step ceiling, resolved here and refused here if this base cannot hold
 	// it (#72).
 	//
@@ -490,12 +523,13 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 	// and the standing instructions carrying whatever the runtime cannot
 	// enforce itself. Written before the snapshot below, so none of the
 	// router's scaffolding comes back as one of the task's artifacts.
-	runtime, err := s.prepareRuntime(harnessCfg, s.runtimeAdapter(adapter, harnessCfg), workDir)
+	asks := s.asks(adapter, req)
+	runtime, err := s.prepareRuntime(harnessCfg, s.runtimeAdapter(adapter, harnessCfg), workDir, asks)
 	if err != nil {
 		return nil, nil, err
 	}
 	input := composePrompt(runtime.StandingInstructions, req.Instructions,
-		req.Input+attachmentNote(inputPaths))
+		turn.text+attachmentNote(inputPaths))
 
 	// Tasks §1.3 and issue #43: `model` reports what ran, and a request that
 	// named none still has to be answered.
@@ -563,15 +597,16 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 			Store:     req.Store == nil || *req.Store,
 			CreatedAt: now.Unix(),
 		},
-		IgnoredFields:  req.IgnoredFields,
-		RequestedModel: req.Model,
-		HarnessID:      req.HarnessID,
-		SessionID:      sessionID,
-		Input:          input,
-		InputItems:     req.InputItems,
-		TimeoutSeconds: budgetSeconds(budget),
-		MaxStep:        maxStep,
-		UpdatedAt:      now,
+		IgnoredFields:       req.IgnoredFields,
+		VoidedInputRequests: turn.voided,
+		RequestedModel:      req.Model,
+		HarnessID:           req.HarnessID,
+		SessionID:           sessionID,
+		Input:               input,
+		InputItems:          turn.items,
+		TimeoutSeconds:      budgetSeconds(budget),
+		MaxStep:             maxStep,
+		UpdatedAt:           now,
 	}
 	// The first of the two sync points ADR-0003 names. Everything the wire
 	// `metadata` object needs is known now except the model, and the response
@@ -606,6 +641,8 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 		McpConfigPath:   runtime.McpConfigPath,
 		McpServers:      runtime.McpServerNames,
 		DisabledTools:   runtime.DisabledTools,
+		Asks:            asks,
+		Env:             turn.env,
 		// Zero unless a base enforces its own ceiling, which is grok alone.
 		// The four the supervisor counts are deliberately not told the number:
 		// a second place for it to live is a second place for it to be wrong,
@@ -623,6 +660,11 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 			Code:    uhpgo.CodeAdapterStartFailed,
 			Message: err.Error(),
 		}
+		// A task that never ran passed no question over, and the question
+		// stands — turn.settle is not reached from here — so the response
+		// must not say it voided one.
+		task.VoidedInputRequests = nil
+		task.SyncMetadata()
 		task.UpdatedAt = time.Now().UTC()
 		_ = s.store.UpdateTask(ctx, task)
 		// Terminal without ever having had a run, so nothing later will drop
@@ -647,11 +689,76 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 			s.log.Debug("adapter cancel", "error", err, "task_id", task.ID)
 		}
 	}, release)
+	if stopper, ok := adapter.(harness.Stopper); ok {
+		run.stop = func() {
+			if err := stopper.Stop(runCtx, task.ID); err != nil {
+				s.log.Debug("adapter stop", "error", err, "task_id", task.ID)
+			}
+		}
+	}
 	s.runs.add(run)
 	supervised = true
+	updates = s.turnStarted(runCtx, turn, sessionID, updates)
 	go s.supervise(runCtx, run, task, updates, rs)
 
 	return task, run, nil
+}
+
+// turnStarted does what follows from a turn once its run has started, and
+// returns the updates the supervisor reads.
+//
+// The question the turn answered or passed over no longer stands (Tasks §3.2),
+// and not before now: a task refused or failed on its way here has passed
+// nothing over. A secret it answered is remembered for the session's later
+// turns, and the run's own updates are masked for every secret the session
+// holds.
+func (s *TaskService) turnStarted(
+	ctx context.Context, turn turnInput, sessionID string, updates <-chan harness.RunUpdate,
+) <-chan harness.RunUpdate {
+	if turn.settle != nil {
+		turn.settle(ctx)
+	}
+	if turn.remember != "" {
+		s.secrets.add(sessionID, turn.remember)
+	}
+	if len(turn.secrets) > 0 {
+		return redactRun(updates, turn.secrets)
+	}
+	return updates
+}
+
+// beginTurn claims a continuation's session and works out what the task's
+// input does to the session's question (Tasks §3.2). The release it returns is
+// safe to call however this went, and a new session has nothing to claim.
+func (s *TaskService) beginTurn(ctx context.Context, req CreateTaskRequest, sessionID string) (turnInput, func(), error) {
+	release := func() {}
+	if req.PreviousResponseID != "" {
+		var claimed bool
+		if release, claimed = s.runs.claimSession(sessionID); !claimed {
+			busy := &SessionBusyError{SessionID: sessionID}
+			if held, ok := s.runs.bySessionRun(sessionID); ok {
+				busy.TaskID = held.TaskID
+			}
+			return turnInput{}, func() {}, busy
+		}
+		// Busy is decided here, before the question is read, and not only by
+		// the later check in startTask. A task still running may yet end on a
+		// question; read before it ends and refused-or-not after, this turn
+		// would run past that question without passing it over. A run leaves
+		// the session only once its ending is stored, so a session found free
+		// here has its last question on record.
+		if held, ok := s.runs.bySessionRun(sessionID); ok {
+			release()
+			return turnInput{}, func() {}, &SessionBusyError{SessionID: sessionID, TaskID: held.TaskID}
+		}
+	}
+	turn, err := s.questionInput(ctx, req, sessionID, time.Now())
+	if err != nil {
+		release()
+		return turnInput{}, func() {}, err
+	}
+	turn.secrets = append(turn.secrets, s.secrets.of(sessionID)...)
+	return turn, release, nil
 }
 
 // resolveSession implements UHP session continuation: if PreviousResponseID
@@ -732,39 +839,10 @@ func (s *TaskService) applyUpdate(ctx context.Context, task *domain.Task, upd ha
 
 	switch upd.Type {
 	case harness.UpdateDelta:
-		var evs []uhpgo.Event
-		_, existing := task.MessageItem()
-		idx, itemID := task.AppendText(upd.Delta)
-
-		if existing == nil {
-			// Streaming §3: output_item.added precedes every event referring
-			// to that item, and content_part.added opens the part.
-			_, item := task.MessageItem()
-			shell := *item
-			shell.Content = nil
-			evs = append(evs,
-				seq.next(uhp.Event{
-					Type: "response.output_item.added",
-					Item: &shell, ItemID: itemID, OutputIndex: intp(idx),
-				}),
-				seq.next(uhp.Event{
-					Type:   "response.content_part.added",
-					Part:   &uhp.ContentPart{Type: "output_text", Annotations: []uhp.Annotation{}},
-					ItemID: itemID, OutputIndex: intp(idx), ContentIndex: intp(0),
-				}),
-			)
-		}
-
+		evs := appendText(task, seq, upd.Delta)
 		if err := s.store.UpdateTask(ctx, task); err != nil {
 			return nil, err
 		}
-		evs = append(evs, seq.next(uhp.Event{
-			Type:  "response.output_text.delta",
-			Delta: upd.Delta,
-			// Without these three a client cannot tell which item, which
-			// part of it, or which position a fragment belongs to.
-			ItemID: itemID, OutputIndex: intp(idx), ContentIndex: intp(0),
-		}))
 		return evs, nil
 
 	case harness.UpdateToolCall:
@@ -929,7 +1007,12 @@ func (s *TaskService) applyUpdate(ctx context.Context, task *domain.Task, upd ha
 		if upd.Reason != "" {
 			task.IncompleteDetails = map[string]any{"reason": upd.Reason}
 		}
-		return s.terminal(ctx, task, seq, "response.incomplete", rs)
+		// A question is the one stop that adds to the response rather than
+		// only ending it: the question goes in as the run's last words and
+		// its last item (Tasks §3.2), before terminal closes the message.
+		asked := questionEvents(task, upd.Reason, upd.Question, seq)
+		evs, err := s.terminal(ctx, task, seq, "response.incomplete", rs)
+		return append(asked, evs...), err
 
 	case harness.UpdateFailed:
 		task.Status = uhp.StatusFailed
@@ -943,6 +1026,41 @@ func (s *TaskService) applyUpdate(ctx context.Context, task *domain.Task, upd ha
 	default:
 		return nil, nil
 	}
+}
+
+// appendText adds text to the task's message item and returns the events that
+// say so: the item's opening events when this is its first text, then the
+// fragment itself.
+func appendText(task *domain.Task, seq *sequencer, text string) []uhpgo.Event {
+	var evs []uhpgo.Event
+	_, existing := task.MessageItem()
+	idx, itemID := task.AppendText(text)
+
+	if existing == nil {
+		// Streaming §3: output_item.added precedes every event referring to
+		// that item, and content_part.added opens the part.
+		_, item := task.MessageItem()
+		shell := *item
+		shell.Content = nil
+		evs = append(evs,
+			seq.next(uhp.Event{
+				Type: "response.output_item.added",
+				Item: &shell, ItemID: itemID, OutputIndex: intp(idx),
+			}),
+			seq.next(uhp.Event{
+				Type:   "response.content_part.added",
+				Part:   &uhp.ContentPart{Type: "output_text", Annotations: []uhp.Annotation{}},
+				ItemID: itemID, OutputIndex: intp(idx), ContentIndex: intp(0),
+			}),
+		)
+	}
+	return append(evs, seq.next(uhp.Event{
+		Type:  "response.output_text.delta",
+		Delta: text,
+		// Without these three a client cannot tell which item, which part of
+		// it, or which position a fragment belongs to.
+		ItemID: itemID, OutputIndex: intp(idx), ContentIndex: intp(0),
+	}))
 }
 
 // terminal captures what the run produced, closes any open output item, and

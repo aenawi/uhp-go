@@ -132,6 +132,22 @@ vendor flag, which is where the glossary puts names that are not ours.
 _Avoid_: Round, Iteration, Tool use. Not Turn — a Turn is one Task in a Session, and a Step
 is one call inside a Task.
 
+**Question**:
+What a Task ends on when its agent needs one answer from the person before it can go on: a
+choice, a confirmation before something that cannot be undone, a value, or a secret (Tasks
+§3.2). The Task ends `incomplete` with reason `input_required`, and the Question is both the
+Response's last `input_request` item and the last words of its message. The next Task in the
+Session answers it, with an `input_response` item, and is given the Question back with the
+answer, so the agent does not depend on remembering that it asked. A Question is pending until
+a later Task in its Session runs. That Task answers it, passes it over (and names it in
+`metadata.voided_input_requests`), or finds it expired, and what became of it is recorded on
+the Task that asked. An agent asks through the `ask_user` tool, which on this server is uhpd
+itself, and the Turn ends at the tool's result, stopped by the server and not by the model —
+see [ADR-0012](docs/adr/0012-a-question-ends-the-turn-at-the-tools-result.md).
+_Avoid_: Input request (that is the wire item, which is the protocol's word), Prompt (that is
+the item's field: the Question's text), Approval and Confirmation (each is one use of a
+Question, not the concept)
+
 **Container**:
 A Session's file store, seen from the Files chapter. A Session and its Container are the
 same thing named from two places, so one id derives from the other.

@@ -52,6 +52,13 @@ const (
 	CapSessions     Capability = "sessions"
 	CapCancellation Capability = "cancellation"
 	CapTools        Capability = "tools"
+
+	// CapInputRequests is a harness whose task can end on a question for the
+	// person (Tasks §3.2). It is the per-harness half of the discovery
+	// document's input_requests: §3.2 leaves which bases can ask to the server
+	// to say beside the capability, and a harness without this one asks in
+	// prose and completes, as it always has.
+	CapInputRequests Capability = "input_requests"
 )
 
 // Harness status values, reported in [Harness].Status.

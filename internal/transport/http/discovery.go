@@ -21,9 +21,11 @@ const UHPVersion = uhp.Version
 //
 // That is honest only because each is additive to the one before and none of
 // the additions is something this server must do. Every new obligation of
-// 2026-09-12 through 2026-10-19 sits behind a capability this server reports
-// false — plugins, environments, memories, branching, questions, resume,
-// imported history, an idempotent harness create — except two rules of
+// 2026-09-12 through 2026-10-19 sits behind a capability — plugins,
+// environments, memories, branching, resume, imported history and an
+// idempotent harness create, all reported false, and questions for the person,
+// which an older client never sees because it never sends an answer and reads
+// a question as an `incomplete` response with the question in its text — except two rules of
 // 2026-10-19 itself: harness writes refuse what they cannot store (§5.1), which
 // is applied to requests on 2026-10-19 and not to earlier ones (see
 // harness_handlers.go), and harness retirement (§5.3), which only a server
@@ -116,7 +118,12 @@ func conformanceClass(c uhp.Capabilities) string {
 // capability that makes this server answer a request carrying no credential.
 // So it is off unless an operator asked for it, and reporting it means
 // reporting that answer rather than what the code is capable of.
-func capabilities(files, harnessManagement, sessionSharing bool) uhp.Capabilities {
+//
+// Questions for the person are computed too, from whether this deployment can
+// start the ask_user tool a harness asks with (Tasks §3.2). uhpd always can,
+// since the tool is uhpd itself, so the false case is a server assembled
+// without it rather than a setting an operator turns.
+func capabilities(files, harnessManagement, sessionSharing, inputRequests bool) uhp.Capabilities {
 	return uhp.Capabilities{
 		Streaming:         true,
 		Sessions:          true,
@@ -133,17 +140,21 @@ func capabilities(files, harnessManagement, sessionSharing bool) uhp.Capabilitie
 		// that survived would point at a response that did not.
 		Idempotency: true,
 
-		// What 2026-09-12 through 2026-10-19 added, none of it implemented
-		// here. Written out although false is the zero value, because Lifecycle
-		// §2 makes reporting false a requirement rather than a default, and a
-		// line per capability is where the next person looks for which ones
-		// this server declines. Each is optional at every class.
+		// A task can end on a question for the person, on the harnesses that
+		// list `input_requests` (Tasks §3.2). The one capability 2026-09-12
+		// through 2026-10-19 added that this server implements.
+		InputRequests: inputRequests,
+
+		// The rest of what those versions added, none of it implemented here.
+		// Written out although false is the zero value, because Lifecycle §2
+		// makes reporting false a requirement rather than a default, and a line
+		// per capability is where the next person looks for which ones this
+		// server declines. Each is optional at every class.
 		//
 		// HarnessRetirement false is the rule this server follows rather than
 		// a feature it lacks: a deleted harness's sessions are kept (§5.3).
 		HarnessRetirement:  false,
 		InputHistory:       false,
-		InputRequests:      false,
 		Resume:             false,
 		SessionBranching:   false,
 		HarnessIdempotency: false,
@@ -161,6 +172,7 @@ func (s *Server) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 		s.tasks.FilesEnabled(),
 		s.tasks.HarnessManagementEnabled(),
 		s.tasks.SessionSharingEnabled(),
+		s.tasks.InputRequestsEnabled(),
 	)
 	writeJSON(w, http.StatusOK, uhp.Discovery{
 		Object:           "uhp.discovery",

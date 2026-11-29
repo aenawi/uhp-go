@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/uhp"
 	"github.com/aenawi/uhp-go/uhp/uhpgo"
 )
@@ -157,8 +158,19 @@ func NewClaude(models []string) *CLIHarness {
 		DisallowArgs: func(tools []string) []string {
 			return []string{"--disallowedTools", strings.Join(tools, ",")}
 		},
+
+		// The question tool (Tasks §3.2) reaches claude as one more MCP
+		// server, through MCPArgs above like any other, and claude spells an
+		// MCP tool `mcp__<server>__<tool>`. Claude Code's own AskUserQuestion
+		// is withheld beside it: in `-p` mode it asks a terminal nobody is at,
+		// and a question asked there never reaches a client.
+		AskCall:      claudeAskCall,
+		AskWithholds: []string{"AskUserQuestion"},
 	}).Build()
 }
+
+// claudeAskCall is the name claude gives the server's ask_user tool.
+const claudeAskCall = "mcp__" + askuser.ServerName + "__" + askuser.ToolName
 
 // claudeStreamEvent is the subset of Claude Code's stream-json schema we need.
 //

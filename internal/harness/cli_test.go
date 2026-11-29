@@ -1844,12 +1844,15 @@ func TestEveryCLIHarnessAdvertisesCancellation(t *testing.T) {
 // because the finished list is where the additions land and a test that read it
 // could not tell a claim from a grant.
 func TestNoCLIHarnessDeclaresACapabilityItDoesNotDeliver(t *testing.T) {
-	notTheirs := []uhpgo.Capability{uhpgo.CapCancellation, uhpgo.CapFilesIn, uhpgo.CapFilesOut}
+	notTheirs := []uhpgo.Capability{
+		uhpgo.CapCancellation, uhpgo.CapFilesIn, uhpgo.CapFilesOut, uhpgo.CapInputRequests,
+	}
 	for _, h := range allCLIHarnesses() {
 		for _, c := range notTheirs {
 			if uhpgo.HasCapability(h.declared, c) {
 				t.Errorf("%s declares %q, which it does not deliver: %s", h.Base, c,
-					"cancellation comes from the shared runner and the file capabilities from the router")
+					"cancellation comes from the shared runner, the file capabilities from the "+
+						"router, and input_requests from AskCall")
 			}
 		}
 	}

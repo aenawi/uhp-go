@@ -108,7 +108,15 @@ type Task struct {
 	// empty list of things that were".
 	IgnoredFields []string
 
-	// The genuinely internal four: nothing below reaches a client on the
+	// VoidedInputRequests names the question this task passed over: the
+	// session's pending question (Tasks §3.2), when this task continued the
+	// session with anything but its answer. It reaches a client inside
+	// `metadata`, as `voided_input_requests`, which §3.2 makes a MUST — the
+	// client that asked is owed the news that its question no longer stands.
+	// Empty for every other task, and then the key is omitted.
+	VoidedInputRequests []string
+
+	// The genuinely internal five: nothing below reaches a client on the
 	// response object. InputItems reaches one on its own endpoint.
 	Input string
 
@@ -129,6 +137,17 @@ type Task struct {
 
 	Artifacts       []Artifact
 	NativeSessionID string
+
+	// InputRequestState is what became of the question this task ended on, if
+	// it ended on one (Tasks §3.2): empty while the question stands, and one of
+	// the InputRequest* states once a later task in the session has run. A task
+	// that ended on no question never has one.
+	//
+	// It is kept on the task that asked, rather than worked out from which task
+	// is the session's newest, because the newest can go backwards: a later
+	// task sent with `store: false` is deleted when it ends, and the question it
+	// answered would then read as pending again and take a second answer.
+	InputRequestState string
 
 	// UpdatedAt is internal too — the response object has no such field. It is
 	// a time.Time where the embedded CreatedAt is Unix seconds, because only
@@ -192,6 +211,12 @@ func (t *Task) SyncMetadata() {
 		meta["ignored_fields"] = t.IgnoredFields
 	} else {
 		delete(meta, "ignored_fields")
+	}
+	// The same, for the question this task passed over.
+	if len(t.VoidedInputRequests) > 0 {
+		meta["voided_input_requests"] = t.VoidedInputRequests
+	} else {
+		delete(meta, "voided_input_requests")
 	}
 
 	// Tasks §1.3: a client must always be able to answer "did the model I
@@ -312,6 +337,34 @@ func (t *Task) AppendToolResult(callID, output string) (int, uhp.OutputItem, boo
 	}
 	t.Output = append(t.Output, item)
 	return len(t.Output) - 1, item, true
+}
+
+// What became of a question a task ended on; see [Task].InputRequestState.
+const (
+	// InputRequestAnswered: a later task carried its answer.
+	InputRequestAnswered = "answered"
+	// InputRequestVoided: a later task carried something else, and named the
+	// question in its `metadata.voided_input_requests`.
+	InputRequestVoided = "voided"
+	// InputRequestExpired: a later task ran after the question's expires_at,
+	// when there was nothing left standing to void.
+	InputRequestExpired = "expired"
+)
+
+// InputRequest returns the question this task ended on — its last
+// `input_request` item — or nil when it ended on none. Only an `incomplete`
+// task whose reason is `input_required` ended on one; an item on any other is
+// not a question anybody is waiting on.
+func (t *Task) InputRequest() *uhp.OutputItem {
+	if t.Status != uhp.StatusIncomplete || t.IncompleteDetails["reason"] != uhp.ReasonInputRequired {
+		return nil
+	}
+	for i := len(t.Output) - 1; i >= 0; i-- {
+		if t.Output[i].Type == "input_request" {
+			return &t.Output[i]
+		}
+	}
+	return nil
 }
 
 // MessageItem returns the assistant message item, if one exists.

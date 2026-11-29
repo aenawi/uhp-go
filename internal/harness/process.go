@@ -6,7 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,6 +34,9 @@ type process struct {
 
 	mu     sync.Mutex
 	cancel map[string]context.CancelFunc
+	// terminate asks a running task's process group to stop, gently; see
+	// stopTask.
+	terminate map[string]func() error
 }
 
 func newProcess(binary string, prompt PromptMode, buildArgs func(RunRequest) ([]string, error), parseLine func(string) []RunUpdate, newWatch func() RunWatch) *process {
@@ -41,6 +47,7 @@ func newProcess(binary string, prompt PromptMode, buildArgs func(RunRequest) ([]
 		parseLine: parseLine,
 		newWatch:  newWatch,
 		cancel:    make(map[string]context.CancelFunc),
+		terminate: make(map[string]func() error),
 	}
 }
 
@@ -124,6 +131,9 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 	if req.WorkDir != "" {
 		cmd.Dir = req.WorkDir
 	}
+	if len(req.Env) > 0 {
+		cmd.Env = withEnv(os.Environ(), req.Env)
+	}
 	isolateProcessGroup(cmd)
 	// Backstop: if anything still holds the pipes open after the process is
 	// signalled, Wait closes them rather than blocking forever.
@@ -161,6 +171,9 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 		close(out)
 		return nil, fmt.Errorf("harness: start %s: %w", p.binary, err)
 	}
+	p.mu.Lock()
+	p.terminate[req.TaskID] = func() error { return terminateProcessGroup(cmd) }
+	p.mu.Unlock()
 
 	if stdin != nil {
 		go func() {
@@ -173,6 +186,7 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 		defer func() {
 			p.mu.Lock()
 			delete(p.cancel, req.TaskID)
+			delete(p.terminate, req.TaskID)
 			p.mu.Unlock()
 			cancel()
 		}()
@@ -184,6 +198,15 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 		var watch RunWatch
 		if p.newWatch != nil {
 			watch = p.newWatch()
+		}
+
+		// reaped is called the moment cmd.Wait returns: from then on the
+		// process group is gone and its id may belong to someone else, so a
+		// stop must no longer signal it.
+		reaped := func() {
+			p.mu.Lock()
+			delete(p.terminate, req.TaskID)
+			p.mu.Unlock()
 		}
 
 		var stderrBuf []byte
@@ -263,6 +286,7 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 					// nothing is left behind.
 					<-stderrDone
 					_ = cmd.Wait()
+					reaped()
 					return
 				}
 			}
@@ -280,6 +304,7 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 
 		<-stderrDone
 		waitErr := cmd.Wait()
+		reaped()
 
 		// Order matters: a scan error cancels runCtx above, so testing
 		// runCtx.Err() first would report a truncated run as "cancelled" and
@@ -315,6 +340,69 @@ func (p *process) run(ctx context.Context, req RunRequest) (<-chan RunUpdate, er
 	return out, nil
 }
 
+// withEnv is base with each of extra set, an extra value replacing a base one
+// of the same name. Leaving cmd.Env nil, which is every run without extras,
+// is what inherits the server's environment as it is.
+func withEnv(base []string, extra map[string]string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, replaced := extra[name]; !replaced {
+			out = append(out, kv)
+		}
+	}
+	names := make([]string, 0, len(extra))
+	for name := range extra {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, name+"="+extra[name])
+	}
+	return out
+}
+
+// stopGrace is how long a stopped run has to exit on its own before it is
+// killed. Claude Code takes well under a tenth of a second; the rest is room
+// for a machine under load, and the same five seconds process.run gives a
+// killed run's pipes. A variable only so a test need not wait it out.
+var stopGrace = 5 * time.Second
+
+// stopTask ends a run gently: SIGTERM to its process group, which a CLI
+// handles by saving its state and exiting, and the cancel's kill only if it has
+// not exited within stopGrace. It is for a run that is going to be resumed — a
+// question for the person, whose answer continues the CLI's own session — where
+// a kill would leave nothing to resume (see terminateProcessGroup).
+//
+// The terminal update is whatever the CLI's exit makes it: a failure or a
+// completion from a run that exited on the signal, a cancellation from one that
+// had to be killed. The caller stopped the run on purpose and relabels it, as
+// it does after a budget.
+func (p *process) stopTask(_ context.Context, taskID string) error {
+	p.mu.Lock()
+	terminate, ok := p.terminate[taskID]
+	cancel, cancelling := p.cancel[taskID]
+	p.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("harness: no running task %s", taskID)
+	}
+	if !cancelling {
+		// A cancel got there first and is already killing the group, which
+		// is as stopped as this could make it.
+		return nil
+	}
+	if err := terminate(); err != nil {
+		// No gentler way to stop it, or the group is already gone: either
+		// way the cancel is what is left, and it is safe on an exited run.
+		cancel()
+		return nil
+	}
+	// The kill, should the signal not be enough. A cancel of a run that has
+	// already exited is a no-op, so the timer needs no stopping.
+	time.AfterFunc(stopGrace, cancel)
+	return nil
+}
+
 // cancelTask terminates the subprocess associated with taskID, if still running.
 func (p *process) cancelTask(_ context.Context, taskID string) error {
 	p.mu.Lock()
@@ -322,6 +410,9 @@ func (p *process) cancelTask(_ context.Context, taskID string) error {
 	if cancel, ok := p.cancel[taskID]; ok {
 		cancel()
 		delete(p.cancel, taskID)
+		// A stop after this has nothing gentler to offer a group that is
+		// being killed.
+		delete(p.terminate, taskID)
 		return nil
 	}
 	return fmt.Errorf("harness: no running task %s", taskID)

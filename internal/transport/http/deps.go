@@ -44,6 +44,7 @@ type TaskService interface {
 	FilesEnabled() bool
 	HarnessManagementEnabled() bool
 	SessionSharingEnabled() bool
+	InputRequestsEnabled() bool
 
 	// Harness management (Harnesses §4-5).
 	CreateHarness(ctx context.Context, spec service.HarnessSpec) (uhpgo.Harness, error)

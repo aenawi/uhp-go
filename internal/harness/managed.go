@@ -178,6 +178,15 @@ func (m *Managed) Cancel(ctx context.Context, taskID string) error {
 	return m.base.Cancel(ctx, taskID)
 }
 
+// Stop forwards to the base's gentle stop, or its cancel when it has none: a
+// wrapper cannot stop a process more gently than the runtime underneath it.
+func (m *Managed) Stop(ctx context.Context, taskID string) error {
+	if s, ok := m.base.(Stopper); ok {
+		return s.Stop(ctx, taskID)
+	}
+	return m.Cancel(ctx, taskID)
+}
+
 // withoutCredentials copies the MCP entries with their `auth` removed.
 //
 // Harnesses §4.1: "A server must never return a resolved credential to a

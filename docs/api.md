@@ -43,11 +43,13 @@ Every endpoint this server answers, which request fields it reads, and how a cli
 | `GET /healthz` | Liveness probe |
 
 Every capability of `2026-08-11` is implemented ([#57](https://github.com/aenawi/uhp-go/issues/57)
-was the last one absent). The nine that `2026-09-12` through `2026-10-19` added are not —
-`plugins`, `environments`, `memories`, `session_branching`, `input_requests`, `resume`,
-`input_history`, `harness_idempotency`, and `harness_retirement`, which is `false` because a
-deleted harness's sessions are kept — and discovery reports each of them `false` rather than
-leaving it out. Each is optional at every class; see
+was the last one absent). Of the nine that `2026-09-12` through `2026-10-19` added, one is:
+`input_requests`, a task that ends on a question for the person — see
+[Questions for the person](#questions-for-the-person). The other eight are not —
+`plugins`, `environments`, `memories`, `session_branching`, `resume`, `input_history`,
+`harness_idempotency`, and `harness_retirement`, which is `false` because a deleted harness's
+sessions are kept — and discovery reports each of them `false` rather than leaving it out.
+Each is optional at every class; see
 [ADR-0011](adr/0011-every-published-version-from-one-code-path.md). Three of the implemented
 ones are computed from configuration rather than asserted, so
 what discovery reports depends on how the server was started: `files_input` and
@@ -139,9 +141,10 @@ reject it.
 | `max_output_tokens`, `tools`, `include` | Accepted and **declined** — this server will not implement them, and each is named in `metadata.ignored_fields`. See [ADR-0007](adr/0007-a-declined-field-is-not-a-pending-one.md) |
 | `branch` | Accepted and **pending**: it asks for `session_branching`, which this server reports `false` and has not decided against. Sessions §1.1 lets such a server continue the original session, which it does, and `branch: true` is named in `metadata.ignored_fields` so the client is told. `false` and `null` ask for nothing and are not named |
 
-Two input items of `2026-10-19` are refused `400 invalid_input`, naming the capability each
-needs: `resume`, which Tasks §3.3 asks a server without `resume` to refuse rather than read
-as an ordinary task, and `input_response`, which answers a question no task here ever asks.
+`input` also takes an `input_response` item, the answer to a question the previous response
+ended on — see [Questions for the person](#questions-for-the-person). The other input item of
+`2026-10-19`, `resume`, is refused `400 invalid_input`, naming the capability it needs: Tasks
+§3.3 asks a server without `resume` to refuse it rather than read it as an ordinary task.
 
 The declined row is the one worth reading twice. A *declined* field is a decision that will
 not be revisited without a reason, not work somebody has yet to do. `max_step` left the list
@@ -270,6 +273,82 @@ A harness's MCP servers are granted on `claude-code`: their tools are allowed fo
 refuses a tool nobody granted. Before this, a configured server connected and then had every
 call refused on a host whose own settings did not already allow it.
 
+### Questions for the person
+
+A task can end on a question for the person, and the next task answers it (Tasks §3.2,
+capability `input_requests`). On `claude-code` the agent is given a tool named `ask_user`,
+and calling it is how it asks: a choice between options, a yes or no before a step that cannot
+be undone, a value it must not guess, or a secret. The harnesses that can ask list
+`input_requests` in their `capabilities`; on the other four bases an agent that needs to ask
+does so in prose and its task completes, as it always has.
+
+A task that asks ends `incomplete`, with `incomplete_details.reason: "input_required"`. Its
+last output item is the question:
+
+```json
+{ "id": "inreq_5c0f…", "type": "input_request", "status": "completed",
+  "kind": "confirm", "prompt": "Delete the 14 logs older than 30 days?",
+  "options": [ { "id": "yes", "label": "Yes" }, { "id": "no", "label": "No" } ] }
+```
+
+and its message ends with the same question as text, options and all, so a client that
+renders only messages still shows it. `kind` is `choice`, `confirm`, `free_text` or `secret`.
+A `confirm` the agent asked without options is given `yes` and `no`, so a choice and a
+confirm always carry the ids an answer is one of. `expires_at` is there when the agent gave
+the question a lifetime.
+
+The answer is an `input_response` item, chained on the response that asked:
+
+```json
+{ "previous_response_id": "resp_…",
+  "input": [ { "type": "input_response", "input_request_id": "inreq_5c0f…", "answer": "yes" } ] }
+```
+
+It runs as a normal continuation of the session. The harness is given the question with the
+answer, as the person's reply, so it does not depend on remembering that it asked. Text items
+beside the answer reach it too, after the answer. An answer is refused for what is wrong with
+it, and nothing runs:
+
+| Status | Code | When | `param` |
+|---|---|---|---|
+| `400` | `invalid_input` | no `previous_response_id`, a second `input_response`, no `input_request_id`, the item inside a message or carrying `content`, or a request served in a version before `2026-10-19` | the field |
+| `409` | `input_not_pending` | the response asked no question by that id, or it was answered, passed over or let expire. `detail.state` says which | `input[i].input_request_id` |
+| `410` | `input_request_expired` | the answer came after `expires_at`. Send a new task and the agent asks again | `input[i].input_request_id` |
+| `422` | `input_response_invalid` | the answer does not fit: not one of the option ids, blank text, or not a string. `detail.options` lists the ids. The question is still waiting | `input[i].answer` |
+
+Anything else chained on a response with a pending question is a normal task that passes the
+question over, and the new response names it in `metadata.voided_input_requests`. The same
+question answered afterwards is `409 input_not_pending`. A question is answered once: a
+continuation holds its session from the moment it is resolved until its run is registered,
+so two requests cannot both take one question, and the second one is told `409 session_busy`.
+
+**A `secret` answer is kept out of the conversation.** It reaches the agent in an environment
+variable its prompt names (`UHP_ANSWER_…`), set for that one turn and gone afterwards. The
+answer's item is `"[redacted]"` in the task's `input_items`, replaced whole whatever its keys
+look like. The prompt carries only the variable's name. Should the agent print the value anyway,
+every occurrence in a turn's text, tool calls, tool results, errors and any later question is
+masked before it reaches an event, the stored response, a read or a share — including one split
+across two streamed fragments. That holds for the answering turn and for every later turn in the
+session, because a value the agent printed is in the transcript those turns resume. The server
+remembers a session's secrets in memory and nowhere else, so after a restart a later turn is no
+longer masked, and a deleted session's secrets are forgotten. What the agent writes into a file,
+its name or its contents, is the agent's and is not masked.
+
+Two kinds of task are not given the tool, and an agent on one asks in prose. A task sent with
+`store: false` is gone the moment it ends, so a question it ended on could never be answered.
+A request served in a protocol version from before `2026-10-19`, which is where questions
+arrived, runs as that version's tasks did ([ADR-0011](adr/0011-every-published-version-from-one-code-path.md)).
+
+How the turn ends, and what it costs: the server, not the model, ends the turn, at the tool's
+result rather than at the call. It stops `claude` with `SIGTERM`, which Claude Code handles by
+saving its session, and kills it only if it has not exited within five seconds. A kill would
+leave the answering turn nothing to resume — see
+[ADR-0012](adr/0012-a-question-ends-the-turn-at-the-tools-result.md). Claude Code usually asks
+the model for its next step the moment the tool answers, so that one request is usually sent
+and then cut short. Text that arrived before the stop stays on the response, ahead of the
+question. The asking turn's `usage` is often `null`: Claude Code reports its totals when it
+finishes a turn, and this one is stopped first.
+
 `files` carries `id`, `container_id`, `filename`, `bytes` and `created_at` but not the
 `download_url` and `mime_type` that `GET /v1/sessions/{id}/files` adds. The ids are enough
 to ask that endpoint, and rendering one file two ways would leave a client deciding which
@@ -306,7 +385,7 @@ Every base shipped here advertises `sessions`. `grok-cli` was the last holdout a
 stopped being one in issue #34: grok 1.0.5 puts a `session_id` on every line of
 `--output-format streaming-messages-json` and resumes it with `--resume`, so both halves
 of the capability now exist where before neither did.
-That is the only entry in the list a declaration decides. Three of the six capabilities are
+That is the only entry in the list a declaration decides. Four of the seven capabilities are
 not the CLI's to claim and no declaration names them:
 
 - `cancellation` belongs to the shared runner — every harness runs in its own process group
@@ -316,6 +395,10 @@ not the CLI's to claim and no declaration names them:
   artifacts, and neither step asks the adapter anything. So every base advertises both,
   wherever both are true. The declarations used to say otherwise — `pi` claimed neither and
   `grok-cli` claimed no output, while both did both.
+- `input_requests` follows from the mechanism being wired: a base that can be given the
+  `ask_user` tool and names the call in its output gets it, which today is `claude-code`
+  alone. The router takes it off again on a server that cannot start the tool, so a harness
+  never lists it while discovery reports `input_requests: false`.
 
 **The per-harness list and the discovery document answer the same question.** `files_in` and
 `files_out` on a harness are computed from the same configured workspace that

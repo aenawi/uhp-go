@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/domain"
 	"github.com/aenawi/uhp-go/internal/harness"
 	"github.com/aenawi/uhp-go/uhp"
@@ -735,6 +736,12 @@ func normalizeMcpServers(servers []uhp.McpServer) ([]uhp.McpServer, error) {
 	for i, m := range servers {
 		if strings.TrimSpace(m.Name) == "" {
 			return nil, fmt.Errorf("%w: mcp_servers[%d] has no name", ErrInvalidMcpServer, i)
+		}
+		// The question tool is served under this name beside the harness's
+		// own servers, and two entries of one name are one entry to a runtime.
+		if sanitizeSkillName(m.Name) == askuser.ServerName {
+			return nil, fmt.Errorf("%w: mcp_servers[%d] is named %q, which this server keeps for "+
+				"its own ask_user tool; choose another name", ErrInvalidMcpServer, i, m.Name)
 		}
 		if strings.TrimSpace(m.URL) == "" {
 			return nil, fmt.Errorf("%w: mcp_servers[%d] has no url", ErrInvalidMcpServer, i)

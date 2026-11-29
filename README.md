@@ -24,7 +24,10 @@ the four versions before it — an open specification modelled on the OpenAI Res
 `2026.10.19.post11`: core 41/41, extended 9/9, and every full check a server without the
 optional capabilities is measured on, 18/18. The 43 test capabilities the specification makes
 optional at every class — plugins, environments, memories, branching and three more — which
-this server reports `false` and does not claim. [docs/conformance.md](docs/conformance.md) has
+this server reported `false` and did not claim. Since that run it implements one of them,
+questions for the person (`input_requests`): its two checks passed on real Claude
+(`claude-sonnet-5`) on 2026-11-29, run on their own, and the full gate, where the count
+becomes 70, has not been run since. [docs/conformance.md](docs/conformance.md) has
 the command, what each number covers, the run that failed before the last fix, and an honest
 list of what a green run still cannot see. Eight checks in the
 suite exist because this repository reported the gap: Sessions §5 was a `full` requirement
@@ -110,16 +113,18 @@ care how many there are. These are the bases that ship configured, and every one
 advertises `sessions`, `cancellation`, and files in and out. What differs between them is how
 much each CLI can enforce natively rather than by being asked nicely in its prompt:
 
-| Base | Tool block | Skills | Per-run MCP |
-|---|---|---|---|
-| `claude-code` | `--disallowedTools`, executed | standing instruction | `--mcp-config`, executed |
-| `grok-cli` | `--disallowed-tools`, verified | standing instruction | none |
-| `pi` | `--exclude-tools`, verified | `--skill`, verified | none |
-| `codex` | standing instruction | standing instruction | none |
-| `opencode` | standing instruction | standing instruction | none |
+| Base | Tool block | Skills | Per-run MCP | Questions |
+|---|---|---|---|---|
+| `claude-code` | `--disallowedTools`, executed | standing instruction | `--mcp-config`, executed | `ask_user`, executed |
+| `grok-cli` | `--disallowed-tools`, verified | standing instruction | none | in prose |
+| `pi` | `--exclude-tools`, verified | `--skill`, verified | none | in prose |
+| `codex` | standing instruction | standing instruction | none | in prose |
+| `opencode` | standing instruction | standing instruction | none | in prose |
 
 "Verified" means the flag was read from that CLI's own `--help` on a machine where it is
-installed. "Executed" means it was actually run and watched from the far end. Where a
+installed. "Executed" means it was actually run and watched from the far end. "Questions" is
+how an agent asks the person something and waits for the answer (Tasks §3.2); "in prose" means
+it asks in its answer and the task completes. Where a
 runtime can't hard-block a tool, the restriction still reaches the agent as an instruction
 and is described to it as unenforced — never quietly dropped.
 
