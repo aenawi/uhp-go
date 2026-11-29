@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 5 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/) and [`bakeoff`](bakeoff/). Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 6 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/), [`bakeoff`](bakeoff/) and [`agent-team`](agent-team/), which is all of Phase 1. Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -16,7 +16,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | [built](ask-your-db/) | [#133](https://github.com/aenawi/uhp-go/issues/133) |
 | 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | [built](pr-reviewer/) | [#134](https://github.com/aenawi/uhp-go/issues/134) |
 | 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | [built](bakeoff/) | [#135](https://github.com/aenawi/uhp-go/issues/135) |
-| 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | planned | [#136](https://github.com/aenawi/uhp-go/issues/136) |
+| 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | [built](agent-team/) | [#136](https://github.com/aenawi/uhp-go/issues/136) |
 | 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | blocked: `input_requests` | [#137](https://github.com/aenawi/uhp-go/issues/137) |
 | 8 | [`survive-a-restart`](#8-survive-a-restart) | A long job that carries on after the server restarts | 2 | M | blocked: `resume` | [#138](https://github.com/aenawi/uhp-go/issues/138) |
 | 9 | [`fork-and-compare`](#9-fork-and-compare) | Try three fixes from the same point, keep the best | 2 | L | blocked: `session_branching` | [#139](https://github.com/aenawi/uhp-go/issues/139) |
@@ -356,27 +356,44 @@ only).
 
 ### 6. agent-team
 
+**Built:** [`examples/agent-team`](agent-team/). The plan below is updated to match what was built,
+and the example's README has the detail.
+
 **The job.** Split a bigger job across specialist agents that hand work to each other, for
 example a launch kit: brief, then copy, then review.
 
 **How it works.**
 
-- A planner harness answers with JSON: the team (name, role, instructions) and the steps. Bad
-  JSON gets one repair turn.
-- Go creates one harness per teammate (`CreateHarness`). Roles may sit on different bases, so
-  one agent can write and a different one review.
-- Each teammate works in its own session. Files one makes are handed to the next explicitly:
-  `SessionFiles`, `Download`, `Upload`, `input_file`.
-- Group mode passes the new part of the transcript around. An @mention picks who goes next, a
-  teammate may answer `[skip]`, and one message causes at most three hops.
-- Deletes the harnesses it made (`DeleteHarness`) unless `--keep` is set.
-- The final bundle downloads as a zip.
+- A planner, the first `--harness`, answers with JSON: the team (name, role, agent,
+  instructions) and the steps. It is read strictly: the object alone or in one fenced block,
+  unknown fields refused, nothing after it, and every rule checked, with all the problems listed.
+  A plan that breaks a rule goes back to the planner once, on its own session. `--plan-only`
+  prints a plan and hires nobody; `--plan` runs one from a file, held to the same rules.
+- Go creates one harness per teammate (`CreateHarness`), on the base and model of the agent the
+  plan put it on, with its role, its instructions and the team's rules as its system prompt.
+  Several `--harness` entries give the planner several agents, so one agent can write and a
+  different one review. Each harness is named after the run and the teammate, which is how a
+  create whose answer was lost is found again rather than made twice.
+- Each teammate works in its own session, continued with `previous_response_id`. After every
+  turn its files are listed and downloaded (`SessionFiles`, `Download`) into the team's folder,
+  where content decides what is a new version; before every turn, each file it does not have yet
+  is uploaded and attached (`Upload`, `input_file`), under a flat name a server writes as it is.
+  A step that does not complete ends the run.
+- Group mode (`--group`) passes the new part of the transcript around: each teammate keeps its
+  session, and each turn passes it the messages since its last one, each fenced under its
+  author's name. An @mention picks who goes next (the first one, other than the author, and none
+  in code or quotes), a teammate may answer `[skip]`, and one message causes at most three hops.
+  The brief is the first message; each line on stdin is another.
+- Deletes the harnesses it made (`DeleteHarness`) unless `--keep` is set, however the run ended,
+  and then writes the zip: the latest version of every file, `TEAM.md` and `team.json`.
+- Every task carries an `Idempotency-Key`. Ctrl-C cancels the running task on the server and
+  cleans up; a second stops the cleaning up.
 
 **Shows.** Harness management at run time, many sessions, file hand-off, orchestration.
 
-**Go.** A small state machine, and strict JSON decoding with validation.
+**Go.** A small state machine of phases, strict JSON decoding with validation, `archive/zip`.
 
-**Needs.** `harness_management`, `files_input`, `files_output`.
+**Needs.** `harness_management`, `files_input`, `files_output` and `sessions`.
 
 **Idea from.** The Harness Bot kit (idea only).
 
@@ -479,8 +496,9 @@ unlocks.
 ### The eighth: `harness_idempotency`
 
 An `Idempotency-Key` on harness create (Harnesses §5.1). It needs no example of its own, but
-examples 3, 4 and 6 would use it. Until it exists they look their harness up by name before
-creating one, so a retried create cannot make two.
+examples 3, 4 and 6 would use it. Until it exists, 3 and 4 look their harness up by name before
+creating one, and 6, which makes new harnesses on every run, looks for one by name after a create
+whose answer was lost, so a retried create cannot make two.
 
 ### A faster route to Phase 2
 

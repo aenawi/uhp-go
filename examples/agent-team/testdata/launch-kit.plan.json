@@ -1,0 +1,33 @@
+{
+  "team": [
+    {
+      "name": "strategist",
+      "role": "Positioning strategist",
+      "instructions": "You turn a product brief into positioning a writer can work from. You are concrete: you name who the product is for, the problem they have in their own words, and the one thing to remember. You never add a fact the brief does not give."
+    },
+    {
+      "name": "copywriter",
+      "role": "Launch copywriter",
+      "instructions": "You write launch copy that is plain, specific and warm, from a positioning brief, keeping to its words. Every sentence earns its place: cut any adjective that adds no information."
+    },
+    {
+      "name": "editor",
+      "role": "Copy editor",
+      "instructions": "You check launch copy against its positioning brief: claims the brief does not support, words it says to avoid, and anything unclear. You list every change with its reason, and then you make the changes."
+    }
+  ],
+  "steps": [
+    {
+      "teammate": "strategist",
+      "task": "Write positioning.md: who Quillby 2.0 is for, the problem shared notebooks solve, the one thing to remember, and the words to use and to avoid. One page."
+    },
+    {
+      "teammate": "copywriter",
+      "task": "Read positioning.md. Write copy.md with three sections: Release notes (a headline and a two-sentence summary), Blog (a 150-word opening) and Social (three posts of at most 200 characters each)."
+    },
+    {
+      "teammate": "editor",
+      "task": "Read positioning.md and copy.md. Write review.md, listing each change you make to copy.md and why. Then make those changes in copy.md itself."
+    }
+  ]
+}
