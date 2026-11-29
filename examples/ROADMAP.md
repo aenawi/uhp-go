@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 2 of 13 built**, [`agent-column`](agent-column/) and [`codepilot`](codepilot/). Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 3 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/) and [`pr-reviewer`](pr-reviewer/). Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -14,7 +14,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | 1 | [`agent-column`](#1-agent-column) | Run an agent once per row of a CSV | 1 | S–M | [built](agent-column/) | [#131](https://github.com/aenawi/uhp-go/issues/131) |
 | 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | [built](codepilot/) | [#132](https://github.com/aenawi/uhp-go/issues/132) |
 | 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | planned | [#133](https://github.com/aenawi/uhp-go/issues/133) |
-| 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | planned | [#134](https://github.com/aenawi/uhp-go/issues/134) |
+| 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | [built](pr-reviewer/) | [#134](https://github.com/aenawi/uhp-go/issues/134) |
 | 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | planned | [#135](https://github.com/aenawi/uhp-go/issues/135) |
 | 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | planned | [#136](https://github.com/aenawi/uhp-go/issues/136) |
 | 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | blocked: `input_requests` | [#137](https://github.com/aenawi/uhp-go/issues/137) |
@@ -225,34 +225,52 @@ tested SQL guard.
 
 ### 4. pr-reviewer
 
+**Built:** [`examples/pr-reviewer`](pr-reviewer/). The plan below is updated to match what
+was built, and the example's README has the detail.
+
 **The job.** Have an agent review every pull request, or a `git diff` in any CI, and post what
 it finds.
 
 **How it works.**
 
-- `review` mode reads a diff from stdin or from `git diff <base>` and prints Markdown. It needs
-  no GitHub.
-- `serve` mode takes GitHub `pull_request` webhooks, checks `X-Hub-Signature-256` before reading
-  anything else, and posts one comment through the REST API (`GITHUB_TOKEN`, plain `net/http`).
-- A locked-down reviewer harness (`CreateHarness`): `DisabledTools` blocks editing and the
-  shell, with `MaxStep` and `TimeoutSeconds`. `claude-code`, `grok-cli` and `pi` enforce the
-  block; on `codex` and `opencode` it is an instruction only
-  ([harnesses.md](../docs/harnesses.md)), and the README says so.
-- The diff is attached as a file, not pasted into the prompt.
-- The webhook's `X-GitHub-Delivery` is the `Idempotency-Key`, so a redelivery starts nothing
-  new.
-- A new push (`synchronize`) cancels the review still running on the old commit.
+- `review` reads a diff from stdin, or has git make one with `--base` (`git diff --merge-base`:
+  everything the working tree changes since the branch left the base), and prints the review as
+  Markdown on stdout. It needs no GitHub.
+- `serve` takes GitHub `pull_request` webhooks, checks `X-Hub-Signature-256` before it believes
+  anything else about a delivery, answers at once, and posts one comment per commit through the
+  REST API (`GITHUB_TOKEN`, plain `net/http`). Opened, reopened, ready for review and synchronize
+  start a review, closed stops one, and a draft waits.
+- A locked-down reviewer harness (`CreateHarness`): `DisabledTools` takes away the shell, file
+  writes, the web and subagents, in each base's own tool names, with `MaxStep` 40 and
+  `TimeoutSeconds` 900. `claude-code`, `grok-cli` and `pi` enforce the block, and on `pi` it was
+  watched to leave the model one tool, `read`. On `codex` and `opencode` it is an instruction only
+  ([harnesses.md](../docs/harnesses.md)), so those need `--unlocked`. A harness that is found is
+  checked against the list before it is used.
+- The diff is attached as a file (`change.diff`), and a pull request's title and description as
+  another (`pull-request.md`), never pasted into the prompt.
+- The review is taken from its `### Summary` heading on, because most bases run the agent's
+  narration and its review together into one message. Its @mentions are defused.
+- The task's `Idempotency-Key` is the webhook's `X-GitHub-Delivery`, beside the harness's id, so
+  a redelivery starts nothing new, after a restart too. Each comment carries a marker for its
+  commit, with a MAC keyed by the webhook's secret, so a later delivery for a reviewed commit
+  starts nothing either, and a comment GitHub refused is posted by a redelivery without running
+  the agent again.
+- A new push (`synchronize`) cancels the review still running on the old commit. Which review to
+  keep is decided by the pull request's head as GitHub has it now, not by the order deliveries
+  arrive in, so a redelivered old push cancels nothing.
 - `--share` adds a read-only link to the full run (`ShareSession`) when the server reports
   `session_sharing`. It is off by default, because a share link is public.
 - The agent comments. It never approves or merges. A diff from a stranger is untrusted text,
   and the locked-down harness is what limits what a hostile one can do.
 
-**Shows.** `CreateHarness` with `DisabledTools` and budgets, `Upload`, idempotency, `Cancel`,
-`ShareSession`.
+**Shows.** `CreateHarness` with `DisabledTools` and budgets, `Upload`, idempotency keyed by a
+webhook delivery, `Stream`, `Cancel`, `ShareSession`.
 
 **Go.** `crypto/hmac`, `os/exec` with fixed arguments, `net/http`.
 
-**Needs.** `files_input`, `harness_management`, plus `session_sharing` for `--share`.
+**Needs.** `files_input`, plus `harness_management` until its harness exists and
+`session_sharing` for `--share`. `streaming` and `cancellation` are what let a new push stop the
+old review on the server.
 
 **Idea from.** Not from upstream. It is a common job, and a natural one for Go users.
 
@@ -439,10 +457,13 @@ this repository's CI.
 - **Tool calls on every base.** `uhpd` reports tool calls as output items on `claude-code`
   only; the other four bases count their calls for `max_step` without naming them. `codepilot`
   shows each call as it happens wherever one arrives, so elsewhere a live view shows text but
-  not "the agent is running grep". `bakeoff` would use them too.
+  not "the agent is running grep". `bakeoff` would use them too, and `pr-reviewer` would know
+  where the agent's last message begins on every base, not only where the agent wrote the
+  heading it was asked for.
 - **Idempotency keys that survive a restart.** [api.md](../docs/api.md#idempotency) already
   names this as its own issue. With it, `agent-column` would not need its own checkpoint for
-  that case.
+  that case, and a webhook redelivered to `pr-reviewer` after `uhpd` restarted would not run a
+  review again.
 
 ## Not planned
 
