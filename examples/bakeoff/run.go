@@ -418,9 +418,13 @@ func (c *contestant) story(filesKept bool) string {
 		return c.Status
 	}
 	parts := []string{"completed in " + seconds(c.Total)}
-	if c.Usage != nil {
-		parts = append(parts, fmt.Sprintf("%s tokens in, %s out", thousands(c.Usage.InputTokens),
-			thousands(c.Usage.OutputTokens)))
+	if u := c.Usage; u != nil {
+		line := fmt.Sprintf("%s tokens in, %s out", thousands(u.InputTokens), thousands(u.OutputTokens))
+		if u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 {
+			line += fmt.Sprintf(", %s read from a cache and %s written to one", thousands(u.CacheReadTokens),
+				thousands(u.CacheWriteTokens))
+		}
+		parts = append(parts, line)
 	} else {
 		parts = append(parts, "tokens not reported")
 	}

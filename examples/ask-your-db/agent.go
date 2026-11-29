@@ -157,9 +157,10 @@ type asker struct {
 	retryBase time.Duration
 	pollEvery time.Duration
 
-	turns               int
-	tokensIn, tokensOut int
-	metered, unmetered  int
+	turns                 int
+	tokensIn, tokensOut   int
+	cacheRead, cacheWrite int // tokens read from and written to a prompt cache, as the server reports them
+	metered, unmetered    int
 }
 
 // errStopped is a task the user stopped with Ctrl-C.
@@ -520,6 +521,8 @@ func (a *asker) count(resp *uhp.Response) {
 	a.metered++
 	a.tokensIn += resp.Usage.InputTokens
 	a.tokensOut += resp.Usage.OutputTokens
+	a.cacheRead += resp.Usage.CacheReadTokens
+	a.cacheWrite += resp.Usage.CacheWriteTokens
 }
 
 // logf writes a line of progress. Lines carry text the agent wrote, such as a

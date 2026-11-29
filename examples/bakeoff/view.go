@@ -148,7 +148,7 @@ func (b *bakeoff) frame(now time.Time) string {
 func (b *bakeoff) table(w io.Writer, now time.Time, final bool) {
 	scored := b.judged != nil && b.judged.scored()
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	head := "HARNESS\tMODEL\tSTATUS\tFIRST TOKEN\tTOTAL\tTOKENS IN\tTOKENS OUT\tFILES"
+	head := "HARNESS\tMODEL\tSTATUS\tFIRST TOKEN\tTOTAL\tTOKENS IN\tTOKENS OUT\tCACHE READ\tCACHE WRITE\tFILES"
 	if scored {
 		head += "\tSCORE"
 	}
@@ -157,7 +157,8 @@ func (b *bakeoff) table(w io.Writer, now time.Time, final bool) {
 		cells := []string{
 			c.name(), c.modelCell(), c.statusCell(),
 			seconds(c.FirstToken), c.totalCell(now, final),
-			tokens(c.Usage, true), tokens(c.Usage, false), c.filesCell(),
+			tokens(c.Usage, true), tokens(c.Usage, false), cached(c.Usage, true), cached(c.Usage, false),
+			c.filesCell(),
 		}
 		if scored {
 			cells = append(cells, score(c.Score))
@@ -254,6 +255,30 @@ func tokens(u *uhp.Usage, in bool) string {
 		return thousands(u.InputTokens)
 	}
 	return thousands(u.OutputTokens)
+}
+
+// cached is one of a task's prompt-cache counts: the tokens read from a
+// cache, or written to one. Blank when the server reported none, which is
+// what a zero is here: a server leaves the cache fields out when it has
+// nothing to report, rather than claim a cache that was read and missed.
+//
+// They are shown beside the input tokens rather than added to them. Claude
+// Code counts them apart, and they are most of what its tasks read, while
+// Codex counts its cache reads within its input tokens. The protocol does not
+// say which, so a table that added them up would be wrong for one or the
+// other.
+func cached(u *uhp.Usage, read bool) string {
+	if u == nil {
+		return ""
+	}
+	n := u.CacheWriteTokens
+	if read {
+		n = u.CacheReadTokens
+	}
+	if n == 0 {
+		return ""
+	}
+	return thousands(n)
 }
 
 func score(s *float64) string {

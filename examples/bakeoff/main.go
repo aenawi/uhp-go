@@ -364,9 +364,10 @@ func (b *bakeoff) finish(stdout io.Writer) int {
 
 // cost says how many tasks the run started and what the server says they
 // used. A task whose server could not count its tokens is not added up as
-// zero.
+// zero. The prompt cache is said beside the input tokens, for the reason
+// cached gives.
 func (b *bakeoff) cost() string {
-	tasks, metered, in, out := 0, 0, 0, 0
+	tasks, metered, in, out, read, wrote := 0, 0, 0, 0, 0, 0
 	add := func(id string, u *uhp.Usage) {
 		if id == "" {
 			return
@@ -375,6 +376,7 @@ func (b *bakeoff) cost() string {
 		if u != nil {
 			metered++
 			in, out = in+u.InputTokens, out+u.OutputTokens
+			read, wrote = read+u.CacheReadTokens, wrote+u.CacheWriteTokens
 		}
 	}
 	for _, c := range b.all {
@@ -390,9 +392,14 @@ func (b *bakeoff) cost() string {
 		return "1 task; the server did not count its tokens"
 	case metered == 0:
 		return fmt.Sprintf("%d tasks; the server did not count their tokens", tasks)
-	case metered < tasks:
-		return fmt.Sprintf("%s: %s tokens in and %s out, from the %d whose tokens the server counted",
-			plural(tasks, "task"), thousands(in), thousands(out), metered)
 	}
-	return fmt.Sprintf("%s: %s tokens in and %s out", plural(tasks, "task"), thousands(in), thousands(out))
+	line := fmt.Sprintf("%s: %s tokens in and %s out", plural(tasks, "task"), thousands(in), thousands(out))
+	if metered < tasks {
+		line += fmt.Sprintf(", from the %d whose tokens the server counted", metered)
+	}
+	if read > 0 || wrote > 0 {
+		line += fmt.Sprintf("; the server also reports %s read from a cache and %s written to one",
+			thousands(read), thousands(wrote))
+	}
+	return line
 }

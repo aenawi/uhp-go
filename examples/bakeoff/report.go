@@ -116,7 +116,8 @@ func (b *bakeoff) markdown() string {
 	fmt.Fprintf(&s, ".\n\n## The task\n\n%s\n\n## Results\n\n", fence(b.cfg.prompt))
 
 	scored := b.judged != nil && b.judged.scored()
-	head := []string{"Harness", "Model", "Status", "First token", "Total", "Tokens in", "Tokens out", "Files"}
+	head := []string{"Harness", "Model", "Status", "First token", "Total", "Tokens in", "Tokens out", "Cache read",
+		"Cache write", "Files"}
 	if scored {
 		head = append(head, "Score")
 	}
@@ -134,7 +135,8 @@ func (b *bakeoff) markdown() string {
 		row := []string{
 			c.name(), c.modelCell(), c.statusCell(),
 			seconds(c.FirstToken), c.totalCell(b.ended, true),
-			tokens(c.Usage, true), tokens(c.Usage, false), c.filesCell(),
+			tokens(c.Usage, true), tokens(c.Usage, false), cached(c.Usage, true), cached(c.Usage, false),
+			c.filesCell(),
 		}
 		if scored {
 			row = append(row, score(c.Score))

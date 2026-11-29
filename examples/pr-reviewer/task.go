@@ -407,9 +407,19 @@ func retryable(err error) bool {
 }
 
 // tokens says what a review cost, as far as the server counted it.
+//
+// Tokens read from and written to a prompt cache are said beside the input
+// tokens, not added to them: Claude Code counts them apart, and they are most
+// of what a review reads, while Codex counts its cache reads within its input
+// tokens. The protocol does not say which, so they are shown as reported.
 func tokens(resp *uhp.Response) string {
 	if resp == nil || resp.Usage == nil {
 		return "the server did not report tokens" // null, not zero, is "not counted"
 	}
-	return fmt.Sprintf("tokens: %d in, %d out", resp.Usage.InputTokens, resp.Usage.OutputTokens)
+	u := resp.Usage
+	line := fmt.Sprintf("tokens: %d in, %d out", u.InputTokens, u.OutputTokens)
+	if u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 {
+		line += fmt.Sprintf(", %d read from a cache and %d written to one", u.CacheReadTokens, u.CacheWriteTokens)
+	}
+	return line
 }

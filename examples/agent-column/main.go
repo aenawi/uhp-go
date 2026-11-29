@@ -446,20 +446,10 @@ func report(w io.Writer, cfg config, s *sheet, r *runner) int {
 	}
 
 	r.mu.Lock()
-	in, out, metered, unmetered := r.tokensIn, r.tokensOut, r.metered, r.unmetered
+	line := tokenLine(r.tokensIn, r.tokensOut, r.cacheRead, r.cacheWrite, r.metered, r.unmetered)
 	r.mu.Unlock()
-	// A server that cannot count reports null rather than zero, and adding
-	// its nulls up as zeros would print a free run that was not.
-	switch ended := metered + unmetered; {
-	case metered > 0 && unmetered > 0:
-		fmt.Fprintf(w, "agent-column: tokens: %d in, %d out, from %d of the %d task(s) that ended "+
-			"in this run; the server could not count the rest\n", in, out, metered, ended)
-	case metered > 0:
-		fmt.Fprintf(w, "agent-column: tokens: %d in, %d out, across the %d task(s) that ended in this run\n",
-			in, out, ended)
-	case unmetered > 0:
-		fmt.Fprintf(w, "agent-column: tokens: not reported by the server for the %d task(s) that ended in this run\n",
-			ended)
+	if line != "" {
+		fmt.Fprintf(w, "agent-column: %s\n", line)
 	}
 	stopped := r.stopReason()
 	if stopped != nil {
@@ -484,4 +474,30 @@ func report(w io.Writer, cfg config, s *sheet, r *runner) int {
 		fmt.Fprintf(w, "agent-column: %d row(s) have no answer yet. Run the same command again to carry on.\n", left)
 	}
 	return exitUnfinished
+}
+
+// tokenLine says what the tasks that ended in this run cost, as far as the
+// server counted, or "" when none ended.
+//
+// A server that cannot count reports null rather than zero, and adding its
+// nulls up as zeros would print a free run that was not. Tokens read from and
+// written to a prompt cache are said beside the input tokens, not added to
+// them: Claude Code counts them apart, and they are most of what its tasks
+// read, while Codex counts its cache reads within its input tokens. The
+// protocol does not say which, so they are shown as the server reports them.
+func tokenLine(in, out, cacheRead, cacheWrite, metered, unmetered int) string {
+	cache := ""
+	if cacheRead > 0 || cacheWrite > 0 {
+		cache = fmt.Sprintf(", %d read from a cache and %d written to one", cacheRead, cacheWrite)
+	}
+	switch ended := metered + unmetered; {
+	case metered > 0 && unmetered > 0:
+		return fmt.Sprintf("tokens: %d in, %d out%s, from %d of the %d task(s) that ended in this run; "+
+			"the server could not count the rest", in, out, cache, metered, ended)
+	case metered > 0:
+		return fmt.Sprintf("tokens: %d in, %d out%s, across the %d task(s) that ended in this run", in, out, cache, ended)
+	case unmetered > 0:
+		return fmt.Sprintf("tokens: not reported by the server for the %d task(s) that ended in this run", ended)
+	}
+	return ""
 }

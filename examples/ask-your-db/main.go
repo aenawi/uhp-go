@@ -346,15 +346,26 @@ func finish(a *asker, ev *evaluation, err error, f finished) int {
 	return exitDone
 }
 
+// report says how many agent turns ran and what the server says they used.
+//
+// Tokens read from and written to a prompt cache are said beside the input
+// tokens, not added to them: Claude Code counts them apart, and they are most
+// of what its turns read, while Codex counts its cache reads within its input
+// tokens. The protocol does not say which, so they are shown as reported.
 func (a *asker) report() {
+	cache := ""
+	if a.cacheRead > 0 || a.cacheWrite > 0 {
+		cache = fmt.Sprintf(", %s read from a cache and %s written to one",
+			formatNumber(float64(a.cacheRead)), formatNumber(float64(a.cacheWrite)))
+	}
 	switch {
 	case a.turns == 0:
 	case a.metered > 0 && a.unmetered > 0:
-		a.logf("%s; tokens: %s in, %s out, from the %d the server counted", plural(a.turns, "agent turn"),
-			formatNumber(float64(a.tokensIn)), formatNumber(float64(a.tokensOut)), a.metered)
+		a.logf("%s; tokens: %s in, %s out%s, from the %d the server counted", plural(a.turns, "agent turn"),
+			formatNumber(float64(a.tokensIn)), formatNumber(float64(a.tokensOut)), cache, a.metered)
 	case a.metered > 0:
-		a.logf("%s; tokens: %s in, %s out", plural(a.turns, "agent turn"),
-			formatNumber(float64(a.tokensIn)), formatNumber(float64(a.tokensOut)))
+		a.logf("%s; tokens: %s in, %s out%s", plural(a.turns, "agent turn"),
+			formatNumber(float64(a.tokensIn)), formatNumber(float64(a.tokensOut)), cache)
 	default:
 		a.logf("%s; the server did not report tokens", plural(a.turns, "agent turn"))
 	}

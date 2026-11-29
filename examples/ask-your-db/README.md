@@ -243,7 +243,10 @@ A question is one task, plus one per repair: at most three with the default `--r
 change is the same. `open`, `serve`, and reloading a page start no task at all. Each task is a
 full agent turn, and the agent reads the skill and the schema before it writes, so even a short
 answer costs a good deal more than a bare model call. When the server reports token usage, the
-last line adds it up; `uhpd` reports none for `pi` and `opencode`.
+last line adds it up; `uhpd` reports none for `pi` and `opencode`. Tokens read from and written to
+a prompt cache are said beside the input tokens, not added to them: Claude Code counts them apart,
+and they are most of what its turns read, while Codex counts its cache reads within its input
+tokens.
 
 ## What it cannot do
 

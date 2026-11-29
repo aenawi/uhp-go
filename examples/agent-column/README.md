@@ -182,7 +182,10 @@ share one task. The plan line says how many new tasks a run can start before it 
 
 Each task is a full agent turn. A harness such as Claude Code sends its own system prompt and
 tool definitions with every task, so even a one-word answer costs a good deal more than a bare
-model call. When the server reports token usage, the last line of the run adds it up.
+model call. When the server reports token usage, the last line of the run adds it up. Tokens read
+from and written to a prompt cache are said beside the input tokens, not added to them: Claude Code
+counts them apart, and they are most of what its tasks read, while Codex counts its cache reads
+within its input tokens.
 
 ## What it cannot do
 
