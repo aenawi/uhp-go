@@ -201,3 +201,60 @@ func TestANamedHarnessIsUnaffectedByTheDefault(t *testing.T) {
 		t.Fatalf("HarnessID = %q, want the requested chrn_echo", task.HarnessID)
 	}
 }
+
+// Sessions §1: a follow-up MUST "use the same configured harness", and the
+// specification's own example names none. So a follow-up always has its
+// answer, even where a first task would not, and refusing it as ambiguous
+// refuses a request that never was. Every answer to a question for the person
+// (Tasks §3.2) is such a follow-up: T-13 and T-14 found this on a machine with
+// five ready harnesses and no default.
+func TestAFollowUpNamingNoHarnessRunsOnItsSessionsHarness(t *testing.T) {
+	svc := serviceWith(echoAdapter{}, secondEcho{})
+
+	// The harness that sorts second, so "the first one" cannot pass by luck.
+	first := runOnce(t, svc, CreateTaskRequest{Input: "a", HarnessID: "chrn_echo2"})
+	next := runOnce(t, svc, CreateTaskRequest{Input: "b", PreviousResponseID: first.ID})
+
+	if next.HarnessID != "chrn_echo2" {
+		t.Fatalf("HarnessID = %q, want its session's chrn_echo2", next.HarnessID)
+	}
+	if got := next.Metadata["harness_id"]; got != "chrn_echo2" {
+		t.Fatalf("metadata.harness_id = %v, want chrn_echo2", got)
+	}
+	if next.SessionID != first.SessionID {
+		t.Fatalf("SessionID = %s, want the first task's %s", next.SessionID, first.SessionID)
+	}
+}
+
+// A configured default answers a first task's question. A follow-up has no
+// question to answer, and letting the default overrule its session would refuse
+// it 409 harness_mismatch — the code Lifecycle §4 keeps for a task that *names*
+// a different harness, which this one does not.
+func TestAFollowUpKeepsItsHarnessOverAConfiguredDefault(t *testing.T) {
+	reg := harness.NewRegistry()
+	reg.Register(echoAdapter{})
+	reg.Register(secondEcho{})
+	svc := NewTaskService(reg, store.NewMemoryStore(), slog.Default(),
+		WithDefaultHarness("chrn_echo"))
+
+	first := runOnce(t, svc, CreateTaskRequest{Input: "a", HarnessID: "chrn_echo2"})
+	next := runOnce(t, svc, CreateTaskRequest{Input: "b", PreviousResponseID: first.ID})
+
+	if next.HarnessID != "chrn_echo2" {
+		t.Fatalf("HarnessID = %q, want its session's chrn_echo2, not the default", next.HarnessID)
+	}
+}
+
+// The harness is read off the response being continued, so a response that
+// does not exist is what to report: 404 response_not_found, not an ambiguity
+// between harnesses the client never asked to choose from.
+func TestAFollowUpOfAnUnknownResponseIsNotFound(t *testing.T) {
+	svc := serviceWith(echoAdapter{}, secondEcho{})
+
+	_, _, err := svc.StartTask(context.Background(), CreateTaskRequest{
+		Input: "b", PreviousResponseID: "resp_nope",
+	})
+	if !errors.Is(err, ErrResponseNotFound) {
+		t.Fatalf("error = %v, want ErrResponseNotFound", err)
+	}
+}

@@ -6,6 +6,87 @@ what this server scores, how to reproduce it, and what the remaining gap is.
 ## Current result
 
 ```
+70/111 full · 0 failed · 41 not claimed · 0 other skips · 0 errored
+CONFORMANT WITH SKIPS — UHP 2026-10-19 (full) · gate: ok
+```
+
+Measured 2026-11-29 by `make conformance-gate` at `UHP_CLASS=full` and `CONFORMANCE_FLOOR=70`,
+against suite `2026.10.19.post11` at the recorded pin, with `--harness-id` naming the
+`claude-code` harness and **no `--model`**, which ran `claude-opus-5-5` on the CLI's own login.
+The server was built from the branch that fixed what the first run below found (#157) and
+started with `UHP_WORKSPACE`, a harness store and `UHP_SESSION_SHARING=1`; it answered
+`conformance_class: full` and `default_version: 2026-10-19`. All five bases were installed and
+`ready`, and `UHP_DEFAULT_HARNESS` was unset. Per class: **41/41 core**, **9/9 extended**,
+**20/20 full** of the full checks a server without the optional capabilities is measured on.
+The gate's own line:
+
+```
+conformance gate ok — 70/111 passed, 41 not claimed, 0 other skips · http://127.0.0.1:8091 · class full · suite 2026.10.19.post11 @ 22077576ad40
+```
+
+The 41 are the optional series this server declines in the open — P-01…P-11, EN-01…EN-09,
+ME-01…ME-13, B-01…B-06, T-15 and F-10; see [What "not claimed" means](#what-not-claimed-means).
+T-13 and T-14 left that list when questions for the person were claimed, and both pass:
+
+```
+T-13  pass  asked inreq_1ba29228519040fd8e51fc5f32f26b36 (choice, 2 options); 422 outside the
+            options, 409 for a stale id, answered once (completed), 409 again
+T-14  pass  the secret appears in none of 4 places a client reads
+```
+
+Every check the previous run passed passed again: X-06 and X-07 on a real artifact (11 bytes
+of `text/plain`), T-03 with `model=claude-opus-5-5` read off a task that named none, and T-12
+with `incomplete after 1 round(s): max_steps`.
+
+### The run before the fix, which is the half that proves T-13 and T-14 work
+
+The same command, same suite, same harness, same machine, fifteen minutes earlier, on `main`
+at `3e22cb7`:
+
+```
+68/111 passed · 2 failed · 41 skipped · 0 errored
+conformance gate FAILED — 2 failed, 0 errored · 68 checks passed, the recorded result passed 70
+
+T-13  FAIL  an answer outside the options returned HTTP 400 'invalid_input'; §3.2 requires 422
+            input_response_invalid, and the request kept pending
+T-14  FAIL  the answer returned HTTP 400 'invalid_input': service: more than one harness is
+            ready and no default is configured, so a task must name one in metadata.harness_id
+```
+
+Neither failure was about questions. The suite answers one the way Sessions §1 shows a
+follow-up — `previous_response_id` and the input, no `metadata.harness_id` — which makes T-13
+and T-14 the first checks measured here to send a task that names no harness. This server chose
+a harness for such a task before it read the response being continued, so with five ready and
+no default it refused the answer as ambiguous, and T-13's `422` was never reached. Any
+follow-up that named no harness was refused the same way; answers were only the first to be
+checked. With a default configured it failed the other way: the default was chosen, and a
+follow-up of a task that had run on another harness was refused `409 harness_mismatch`, a code
+Lifecycle §4 keeps for a task that *names* a different harness. Sessions §1 had already made
+the choice — a follow-up MUST use the same configured harness — and a follow-up that names no
+harness now runs on its session's.
+
+### Why the runs on their own did not see it
+
+T-13 and T-14 passed twice earlier the same day, run on their own (below), and the floor stayed
+at 68 because two checks are not the gate. Both runs could only pass with one ready harness or
+a default configured, since the refusal came before anything about the question ran; the
+stand-in run narrowed `PATH` to `claude` on purpose, so the other four bases read
+`unavailable`. That is the right configuration for checking a mechanism cheaply and the wrong
+one for a choice between harnesses. The prediction written down then, 70 passed and 41 not
+claimed, was right about the second run and wrong about the first. It is the shape of #43
+and #53 again: the configuration that would have found the defect is the one nothing ran.
+
+To repeat it, with every base you have installed and no `UHP_DEFAULT_HARNESS`, since a narrowed
+`PATH` or a default is what hid this:
+
+```bash
+UHP_API_KEYS=devkey UHP_WORKSPACE=/tmp/uhp-workspace UHP_SESSION_SHARING=1 ./bin/uhpd &
+UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=70 make conformance-gate
+```
+
+## Previous result: 68/111, before questions were claimed
+
+```
 68/111 full · 0 failed · 43 not claimed · 0 other skips · 0 errored
 CONFORMANT WITH SKIPS — UHP 2026-10-19 (full) · gate: ok
 ```
@@ -106,9 +187,9 @@ UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=68 m
 
 The server now implements `input_requests` (Tasks §3.2, [ADR-0012](adr/0012-a-question-ends-the-turn-at-the-tools-result.md))
 and its discovery document reports it `true`. Its two checks, T-13 and T-14, are therefore
-measured instead of not claimed, and the gate refuses them if they skip. A green full run is now
-**70/111 with 41 not claimed**. That number is a prediction until the gate runs, and the floor
-stays at 68 until a run measures it.
+measured instead of not claimed, and the gate refuses them if they skip. A green full run became
+**70/111 with 41 not claimed** — a prediction, with the floor left at 68, until
+[the current result](#current-result) measured it.
 
 What has been measured, on 2026-11-29: T-13 and T-14 against this server, the real `claude`
 2.1.332 and the real argv, with the Anthropic API played by a loopback stand-in that called the
@@ -145,12 +226,9 @@ red` and `RECEIVED`. The two answering turns were counted at 4 tokens in, 17 out
 from the prompt cache and 789 written to it. The two asking turns have no count (`usage: null`),
 because Claude Code reports its totals when a turn finishes and these were stopped first.
 
-That run measured T-13 and T-14 alone. The other 109 checks were last measured on 2026-11-28,
-before this change, so the score above stays 68 until the gate runs them all again:
-
-```bash
-UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=70 make conformance-gate
-```
+That run measured T-13 and T-14 alone; the other 109 had last been measured on 2026-11-28.
+[The current result](#current-result) is the gate running all 111, which failed both checks
+once before it passed them.
 
 The run before the fix is on record too. The first stand-in run failed both checks with "the
 task continued by the answer ended 'failed'": the turn had been ended with the cancel's
@@ -172,8 +250,8 @@ belongs to one of those series (`OPTIONAL_SERIES`, kept by hand against the pinn
 the measured server's own discovery document reports that capability `false`; `make
 conformance-gate` fetches the document from the server it just measured. Every other skip is
 refused as before: a capability reported true must be measured, and X-07 skipping because the
-agent wrote no file is still a run to repeat — and so was T-12, which is why the first run above
-was refused. The floor counts passes, so `full` is defended at 68, and the gate prints the 43 by
+agent wrote no file is still a run to repeat — and so was T-12, which is why the 67/111 run above
+was refused. The floor counts passes, so `full` is defended at 70, and the gate prints the 41 by
 capability. Read the two verdicts together: the suite says
 which checks ran, the gate says which of the rest this server declined in the open.
 [ADR-0011](adr/0011-every-published-version-from-one-code-path.md) records the decision.
@@ -202,7 +280,7 @@ that moved the pin:
 Nothing else in the four versions applies to a server that does not offer the optional
 capabilities, and this one serves all five versions from one code path, `2026-10-19` by default.
 
-## Previous result: 64/64 at a pin that no longer exists
+## Before that: 64/64 at a pin that no longer exists
 
 ```
 64/64 full · 0 failed · 0 skipped · 0 errored
@@ -796,6 +874,8 @@ cannot reach.
 | Sessions §6 names `DELETE /v1/sessions/{id}` (harnessrouter `v0.15.5`); the drift check reported the pin `diverged` | **64/64, full 64/64** | F-08 seen failing at 405 on `main`, then passing with the handler under both paths |
 | Four protocol versions upstream, suite 64 → 111; the pin `diverged` again; serve `2026-10-19` (ADR-0011) | 67/111, T-12 skipped; the gate refused it | T-11, X-09, F-09 new and passing; T-12 could not see tool calls this server never reported |
 | Tool calls reported as output items on `claude-code`; its MCP servers granted; `ToolSearch` not a step | **68/111, full 18/18, 43 not claimed — gate ok** | T-12, "incomplete after 1 round(s): max_steps" |
+| Questions for the person claimed (`input_requests`, #155, ADR-0012) | 68/111, T-13 and T-14 failed; the gate refused it | each answer named no harness, and five were ready with no default |
+| A follow-up that names no harness runs on its session's (#157) | **70/111, full 20/20, 41 not claimed — gate ok** | T-13, T-14 |
 
 The #42 re-measure is the largest single jump in this table, and none of it was new work. Ten
 checks moved because the code that satisfies them had been sitting there unmeasured since
@@ -827,13 +907,6 @@ another server can use them. They are features still open, not conditions of bei
 the person, is implemented, on `claude-code`, which is the one base that can be given the
 `ask_user` tool; the other four ask in prose. `GET /v1/bases` and `If-Match` on a harness
 update are MAYs this server does not serve either.
-
-**The score below has not been re-measured since #51, #52, #53, #59 and #62 landed.** Those
-changes add two endpoints, change the answer to a request the suite always makes (a task
-now falls back to a default harness rather than being refused when `harness_id` is absent —
-though the suite always sends one, so no check should move), and change
-`DELETE /v1/harnesses/{id}` from 204 to 200 with a body, which F-05 exercises. Run
-`make conformance-gate` before quoting the number again.
 
 No check in the suite is now unmeasured or failing. The table that stood here listed
 X-05…X-07, F-01…F-07 as "implemented, unmeasured" against issues #2, #3 and #4; the
@@ -1013,10 +1086,18 @@ and nothing in this repository does automatically.
 **A task that named no harness was refused.** Tasks §1.2 requires the opposite — "If
 `harness_id` is absent, the server MUST use a default harness and MUST report which one
 it used in the response `metadata`" — and this server answered `400 invalid_input`, so
-`{"input":"hi"}`, the smallest body the schema permits, did not work. The suite always
-passes `--harness-id` and puts it in `metadata` on every task, so no check has ever sent
-a request without one. Fixed in #53. This is exactly the shape of #43: the configuration
+`{"input":"hi"}`, the smallest body the schema permits, did not work. The suite passes
+`--harness-id` and puts it in `metadata` on every task it starts, so no check had sent a
+request without one. Fixed in #53. This is exactly the shape of #43: the configuration
 that would have found the defect is the one nothing ran.
+
+**A follow-up that named no harness was refused too, until #157.** The fix in #53 sent a
+follow-up through the same default as a first task, so with two ready harnesses and none
+configured it was refused as ambiguous, and with a default it was refused
+`409 harness_mismatch` whenever its session ran elsewhere — though Sessions §1 had already
+said a follow-up uses its session's harness. A question's answer is such a follow-up, and
+T-13 and T-14 send it with `previous_response_id` alone, so the first full gate to measure
+them found it, on a machine with all five bases ready; see [Current result](#current-result).
 
 **Seven codes of the published vocabulary cannot be produced by this server.**
 `uhp/error.go` publishes the specification's full list because the package models the

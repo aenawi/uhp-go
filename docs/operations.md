@@ -100,7 +100,7 @@ properties of `service.Store`, not of whichever engine a deployment configured.
 | `UHP_TASK_MAX_STEP` | unset | Most tool calls a task may make, and the ceiling `max_step` is clamped to. A positive whole number; anything else is ignored **and warned about at startup**, because unset here means unbounded rather than a default. Unlike the row above, which has no "off" — see [Step budgets](operations.md#step-budgets) |
 | `UHP_PUBLIC_URL` | (unset = relative URLs) | Origin used to build absolute artifact download and share URLs |
 | `UHP_SESSION_SHARING` | `false` | `1` or `true` serves the unauthenticated read views of Sessions §5. Off by default, and turning it back off suspends the links it minted rather than revoking them — see [Session sharing](session-sharing.md) |
-| `UHP_DEFAULT_HARNESS` | (unset = the sole ready harness, if there is exactly one) | Harness a task that names none runs on. `uhpd` refuses to start if it names nothing |
+| `UHP_DEFAULT_HARNESS` | (unset = the sole ready harness, if there is exactly one) | Harness a first task that names none runs on; a follow-up stays on its session's. `uhpd` refuses to start if it names nothing |
 | `UHP_CLAUDE_MODELS` | `claude-sonnet-5,claude-opus-5` | Claude Code models — see [Where the model list comes from](operations.md#where-the-model-list-comes-from) |
 | `UHP_CODEX_MODELS` | `gpt-5.6-sol` | Codex fallback models |
 | `UHP_GROK_MODELS` | `grok-4.6,grok-4.5` | Grok fallback models |

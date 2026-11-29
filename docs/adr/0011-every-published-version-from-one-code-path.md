@@ -68,7 +68,8 @@ the measured server's own discovery document reports the capability `false`. Eve
 refused as before: a capability reported true must be measured, and a skip outside the optional
 series — X-07 when the agent wrote no file — is a run to repeat. The floor counts passes, so
 `full` is defended at 68 of 111, and the 43 not claimed are listed by capability in the gate's
-output.
+output. (Those were the counts when this was decided. Since questions for the person were
+claimed they are 70 and 41; [docs/conformance.md](../conformance.md) keeps the current ones.)
 
 ## Consequences
 

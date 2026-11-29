@@ -377,7 +377,8 @@ func (s *TaskService) ResumableStream(key string) bool {
 func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*domain.Task, *Run, error) {
 	// Tasks §1.2: a task that names no harness is not a malformed task. The
 	// server chooses one and reports which — it does not refuse, which is what
-	// this used to do at the transport (issue #53).
+	// this used to do at the transport (issue #53). A follow-up's choice was
+	// made by the task it continues; see harnessForUnnamed.
 	//
 	// Resolved here rather than in the handler so that every caller of
 	// StartTask gets the same rule, and so the chosen id is on req.HarnessID
@@ -385,7 +386,7 @@ func (s *TaskService) startTask(ctx context.Context, req CreateTaskRequest) (*do
 	// metadata projection all take it from there, and a default applied later
 	// would be a harness that ran the work without appearing on the response.
 	if req.HarnessID == "" {
-		chosen, err := s.DefaultHarness(ctx)
+		chosen, err := s.harnessForUnnamed(ctx, req.PreviousResponseID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -761,6 +762,53 @@ func (s *TaskService) beginTurn(ctx context.Context, req CreateTaskRequest, sess
 	return turn, release, nil
 }
 
+// harnessForUnnamed is the harness a task that names none runs on.
+//
+// A follow-up runs on its session's harness: Sessions §1 says it MUST "use the
+// same configured harness", and the specification's own example names none.
+// So there is nothing to choose, and asking DefaultHarness anyway was wrong
+// twice over. With two ready harnesses and no default it refused the follow-up
+// as ambiguous; with a default it picked one, and resolveSession then refused
+// the follow-up 409 harness_mismatch for a harness the client never named.
+// Every answer to a question for the person is such a follow-up, which is how
+// T-13 and T-14 found this.
+//
+// Only a first task falls back to DefaultHarness.
+func (s *TaskService) harnessForUnnamed(ctx context.Context, previousResponseID string) (string, error) {
+	if previousResponseID == "" {
+		return s.DefaultHarness(ctx)
+	}
+	sess, err := s.continuedSession(ctx, previousResponseID)
+	if err != nil {
+		return "", err
+	}
+	// resolveSession lets any harness continue a session that recorded none,
+	// so an unnamed follow-up of one keeps the first-task rule.
+	if sess.HarnessID == "" {
+		return s.DefaultHarness(ctx)
+	}
+	return sess.HarnessID, nil
+}
+
+// continuedSession is the session a follow-up of responseID runs in.
+func (s *TaskService) continuedSession(ctx context.Context, responseID string) (*domain.Session, error) {
+	prevTask, found, err := s.store.GetTask(ctx, responseID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read response %q: %w", ErrStorage, responseID, err)
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: previous_response_id %q", ErrResponseNotFound, responseID)
+	}
+	sess, found, err := s.store.GetSession(ctx, prevTask.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read session %q: %w", ErrStorage, prevTask.SessionID, err)
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: session for %q", ErrSessionNotFound, responseID)
+	}
+	return sess, nil
+}
+
 // resolveSession implements UHP session continuation: if PreviousResponseID
 // is set, reuse its session; otherwise mint a new session for this harness.
 //
@@ -789,19 +837,9 @@ func (s *TaskService) resolveSession(ctx context.Context, req CreateTaskRequest)
 		return sess.ID, "", sess, nil
 	}
 
-	prevTask, found, err := s.store.GetTask(ctx, req.PreviousResponseID)
+	sess, err := s.continuedSession(ctx, req.PreviousResponseID)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("%w: read response %q: %w", ErrStorage, req.PreviousResponseID, err)
-	}
-	if !found {
-		return "", "", nil, fmt.Errorf("%w: previous_response_id %q", ErrResponseNotFound, req.PreviousResponseID)
-	}
-	sess, found, err := s.store.GetSession(ctx, prevTask.SessionID)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("%w: read session %q: %w", ErrStorage, prevTask.SessionID, err)
-	}
-	if !found {
-		return "", "", nil, fmt.Errorf("%w: session for %q", ErrSessionNotFound, req.PreviousResponseID)
+		return "", "", nil, err
 	}
 	// Lifecycle §4: continuing a conversation with a different agent is a
 	// different conversation, and doing it quietly loses work the client
