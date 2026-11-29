@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}}</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8; --card: #fff; --ink: #1c2230; --muted: #5d6677; --rule: #e2e5eb; --bad: #b42318;
+  --s0: #2f6fdf; --s1: #d9822b; --s2: #1f9d74; --s3: #b345c4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151a; --card: #1b1f26; --ink: #e6e9ef; --muted: #9aa3b3; --rule: #2b313b; --bad: #f97066;
+    --s0: #6ea2ff; --s1: #f4b15f; --s2: #4fd1a5; --s3: #e08cf0;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header, main { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+header { padding-top: 28px; padding-bottom: 6px; }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; }
+.summary { margin: 0 0 8px; max-width: 72ch; }
+.meta { margin: 0; color: var(--muted); font-size: 13px; }
+.problems { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--bad); border-radius: 8px; color: var(--bad); font-size: 14px; }
+.problems ul { margin: 6px 0 0; padding-left: 18px; }
+main { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; padding-top: 14px; padding-bottom: 40px; }
+.panel { min-width: 0; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px 12px; }
+.w3 { grid-column: span 3; } .w4 { grid-column: span 4; } .w6 { grid-column: span 6; } .w12 { grid-column: span 12; }
+@media (max-width: 960px) { .w3, .w4 { grid-column: span 6; } .w6 { grid-column: span 12; } }
+@media (max-width: 560px) { .w3, .w4, .w6 { grid-column: span 12; } }
+h2 { font-size: 15px; margin: 0 0 10px; }
+.value { font-size: 38px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; overflow-wrap: anywhere; }
+.note, .notice, .empty { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+.error { color: var(--bad); margin: 0; overflow-wrap: anywhere; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--muted); font-size: 11px; }
+svg .cat { fill: var(--ink); }
+.grid line { stroke: var(--rule); stroke-width: 1; }
+.zero { stroke: var(--muted); stroke-width: 1; }
+.s0 { --c: var(--s0); } .s1 { --c: var(--s1); } .s2 { --c: var(--s2); } .s3 { --c: var(--s3); }
+rect, circle { fill: var(--c); }
+polyline { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; padding: 0; list-style: none; color: var(--muted); font-size: 12px; }
+.legend li::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--c); }
+.scroll { max-height: 420px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 5px 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+th { position: sticky; top: 0; background: var(--card); }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+details { margin-top: 10px; color: var(--muted); font-size: 12px; }
+summary { cursor: pointer; }
+pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<header>
+<h1>{{.Title}}</h1>
+{{with .Summary}}<p class="summary">{{.}}</p>{{end}}
+<p class="meta">{{.Database}} · queried {{.RanAt}} · session {{.Session}}</p>
+{{with .Problems}}<div class="problems">This dashboard has {{len .}} problem{{if gt (len .) 1}}s{{end}}. The panels below say where; a follow-up turn can fix them.
+<ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+</header>
+<main>
+{{- range .Panels}}
+<section class="panel {{.Kind}} w{{.Span}}">
+<h2>{{.Title}}</h2>
+{{- if .Error}}
+<p class="error">{{.Error}}</p>
+{{- else if .Empty}}
+<p class="empty">The query returned no rows.</p>
+{{- else if .Number}}
+<div class="value">{{.Number.Value}}</div>
+{{- else if .Bar}}{{template "bar" .Bar}}
+{{- else if .Line}}{{template "line" .Line}}
+{{- else if .Table}}{{template "table" .Table}}
+{{- end}}
+{{- with .Notice}}
+<p class="notice">{{.}}</p>
+{{- end}}
+{{- with .Note}}
+<p class="note">{{.}}</p>
+{{- end}}
+{{- if .SQL}}
+<details><summary>SQL: {{.Query}}</summary><pre>{{.SQL}}</pre></details>
+{{- end}}
+</section>
+{{- end}}
+</main>
+</body>
+</html>
+{{define "legend"}}{{if .}}<ul class="legend">{{range .}}<li class="s{{.Series}}">{{.Name}}</li>{{end}}</ul>{{end}}{{end}}
+{{define "bar"}}{{template "legend" .Legend}}
+<svg viewBox="0 0 {{f1 .Width}} {{f1 .Height}}" role="img" aria-label="{{.Label}}">
+<g class="grid">{{range .Ticks}}<line x1="{{f1 .Pos}}" x2="{{f1 .Pos}}" y1="0" y2="{{f1 $.PlotBottom}}"/>{{end}}</g>
+{{- range .Ticks}}
+<text x="{{f1 .Pos}}" y="{{f1 $.AxisY}}" text-anchor="middle">{{.Label}}</text>
+{{- end}}
+{{- range .Rows}}
+<text class="cat" x="{{f1 $.LabelX}}" y="{{f1 .LabelY}}" text-anchor="end"><title>{{.Full}}</title>{{.Label}}</text>
+{{- range .Bars}}
+<rect class="s{{.Series}}" x="{{f1 .X}}" y="{{f1 .Y}}" width="{{f1 .W}}" height="{{f1 .H}}" rx="2"><title>{{.Title}}</title></rect>
+<text x="{{f1 .ValueX}}" y="{{f1 .ValueY}}" text-anchor="{{.Anchor}}">{{.Value}}</text>
+{{- end}}
+{{- end}}
+<line class="zero" x1="{{f1 .ZeroX}}" x2="{{f1 .ZeroX}}" y1="0" y2="{{f1 .PlotBottom}}"/>
+</svg>
+{{- end}}
+{{define "line"}}{{template "legend" .Legend}}
+<svg viewBox="0 0 {{f1 .Width}} {{f1 .Height}}" role="img" aria-label="{{.Label}}">
+<g class="grid">{{range .YTicks}}<line x1="{{f1 $.PlotX}}" x2="{{f1 $.PlotRight}}" y1="{{f1 .Pos}}" y2="{{f1 .Pos}}"/>{{end}}</g>
+{{- range .YTicks}}
+<text x="{{f1 (add $.PlotX -8)}}" y="{{f1 (add .Pos 4)}}" text-anchor="end">{{.Label}}</text>
+{{- end}}
+{{- range .XLabels}}
+<text x="{{f1 .Pos}}" y="{{f1 (add $.Height -8)}}" text-anchor="middle">{{.Label}}</text>
+{{- end}}
+{{- range .Series}}{{$s := .Series}}
+{{- range .Lines}}
+<polyline class="s{{$s}}" points="{{.}}"/>
+{{- end}}
+{{- range .Dots}}
+<circle class="s{{$s}}" cx="{{f1 .X}}" cy="{{f1 .Y}}" r="3"><title>{{.Title}}</title></circle>
+{{- end}}
+{{- end}}
+</svg>
+{{- end}}
+{{define "table"}}<div class="scroll"><table>
+<thead><tr>{{range .Columns}}<th scope="col"{{if .Numeric}} class="num"{{end}}>{{.Name}}</th>{{end}}</tr></thead>
+<tbody>
+{{- range .Rows}}
+<tr>{{range .}}<td{{if .Numeric}} class="num"{{end}}>{{.Text}}</td>{{end}}</tr>
+{{- end}}
+</tbody>
+</table></div>
+{{- end}}
