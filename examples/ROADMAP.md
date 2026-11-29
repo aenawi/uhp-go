@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 4 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/) and [`pr-reviewer`](pr-reviewer/). Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 5 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/) and [`bakeoff`](bakeoff/). Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -15,7 +15,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | [built](codepilot/) | [#132](https://github.com/aenawi/uhp-go/issues/132) |
 | 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | [built](ask-your-db/) | [#133](https://github.com/aenawi/uhp-go/issues/133) |
 | 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | [built](pr-reviewer/) | [#134](https://github.com/aenawi/uhp-go/issues/134) |
-| 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | planned | [#135](https://github.com/aenawi/uhp-go/issues/135) |
+| 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | [built](bakeoff/) | [#135](https://github.com/aenawi/uhp-go/issues/135) |
 | 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | planned | [#136](https://github.com/aenawi/uhp-go/issues/136) |
 | 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | blocked: `input_requests` | [#137](https://github.com/aenawi/uhp-go/issues/137) |
 | 8 | [`survive-a-restart`](#8-survive-a-restart) | A long job that carries on after the server restarts | 2 | M | blocked: `resume` | [#138](https://github.com/aenawi/uhp-go/issues/138) |
@@ -295,29 +295,55 @@ old review on the server.
 
 ### 5. bakeoff
 
+**Built:** [`examples/bakeoff`](bakeoff/). The plan below is updated to match what was built,
+and the example's README has the detail.
+
 **The job.** Choose a harness and model for a job with numbers, or catch the day a CLI update
 makes one worse.
 
 **How it works.**
 
-- Reads discovery and the harness list (`ListHarnessesInto` into `uhpgo.Harness` for readiness),
-  keeps the ready ones or `--harness a,b,c`, and picks a model for each (`HarnessModels`).
-- Runs one task on all of them at once with `Client.Stream`, and redraws a table as events
-  arrive: status, time to first token, total time, tokens, files written.
-- Tokens are blank, not zero, where a CLI does not report them. Today `claude-code`, `codex`
-  and `grok-cli` report them; `opencode` and `pi` do not.
-- Writes `bakeoff.json` and a Markdown summary.
-- `--judge <harness>` adds one more task that scores the answers blind, labelled A, B, C.
-- Ships a small `failover` helper: try harnesses in order, move on after
+- Reads discovery, then the harness list (`ListHarnessesInto` into `uhpgo.Harness` for
+  readiness), or looks up each harness `--harness a,b=model,c` names (`GetHarnessInto`), so a
+  typo stops the run before anything is spent. A harness `uhpd` reports unavailable, because its
+  CLI is missing or logged out, shows as not ready and is sent nothing. On a server that does not
+  report readiness, every harness is tried.
+- Picks a model for each (`HarnessModels`): the one `harness=model` names, or the default, or the
+  first available one when the default is not. The same harness twice with two models compares
+  the models.
+- Runs one task on all of them at once with `Client.Stream`, a goroutine each, fanned in over one
+  channel to the loop that owns the table, and redraws the table as events arrive: status, time
+  to first token, total time, tokens, files written. On a terminal it is drawn in place;
+  elsewhere each step is a line.
+- The first token is the first text, reasoning summary or tool call. Tokens are blank, not zero,
+  where a CLI does not report them: today `claude-code`, `codex` and `grok-cli` report them, and
+  `opencode` and `pi` do not. Files are what `SessionFiles` lists for the task's own session.
+- Each task's `Idempotency-Key` is the run's random id and its row. A full or rate-limiting
+  server's refusal, and a connection broken before the task was named, are sent again under the
+  same key; any other refusal ends that contestant alone. A stream that breaks later is followed
+  with `Get`.
+- Writes `bakeoff.json`, again as each task is named and ends so that a run that dies leaves its
+  task ids, and a Markdown summary with every answer. A file an earlier run left is moved aside,
+  not written over.
+- `--judge <harness,…>` adds one more task that scores the completed answers blind: labelled A,
+  B, C in a shuffled order, sent as `answers.md` (`Upload`, `input_file`), each fenced so that an
+  answer cannot pass for the file's own text, and read back from a JSON verdict that is checked
+  before any letter is matched to a harness.
+- Ships a small `failover` package: try harnesses in order, move on after
   `harness_unavailable`, `model_unavailable`, `quota_exhausted` or `timeout`, and never after
-  `invalid_input`. Examples 1 and 6 can use it.
+  `invalid_input` or a failure whose outcome is unknown. Each target gets its own key, derived
+  from the caller's. The judging uses it, and examples 1 and 6 can import it.
+- Ctrl-C cancels every running task on the server and starts nothing more; a second stops
+  waiting.
 
-**Shows.** `Discover`, `ListHarnessesInto` with `uhpgo`, `HarnessModels`, many streams at once,
-usage, error classes.
+**Shows.** `Discover`, `ListHarnessesInto` and `GetHarnessInto` with `uhpgo`, `HarnessModels`,
+many streams at once, usage, error classes, `Upload`, `Get`, `Cancel`.
 
-**Go.** Fan-in over channels, `text/tabwriter`, contexts.
+**Go.** Fan-in over channels, `text/tabwriter`, contexts, and a terminal table drawn in place
+with the standard library alone.
 
-**Needs.** `streaming`. It works with one harness and is interesting with two or more.
+**Needs.** `streaming`, plus `files_input` for `--judge` and `files_output` for the files column.
+It works with one harness and is interesting with two or more.
 
 **Idea from.** HarnessRouter's benchmark of eight harness and model pairs on one task (idea
 only).
