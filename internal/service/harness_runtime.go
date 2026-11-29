@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/domain"
 	"github.com/aenawi/uhp-go/internal/harness"
 	"github.com/aenawi/uhp-go/uhp"
@@ -29,7 +30,11 @@ const mcpConfigName = ".uhp/mcp.json"
 // run: files written to disk, argv the runner will add, and the standing
 // instructions that carry whatever the runtime cannot enforce itself.
 type runtimeConfig struct {
-	SkillDirs     []string
+	SkillDirs []string
+	// McpConfigPath is the run's generated MCP configuration: the file it was
+	// written to, or — for a run whose session has no directory to write it in
+	// and whose only server is the question tool — the document itself, which
+	// `--mcp-config` takes in either form.
 	McpConfigPath string
 	// McpServerNames are the servers in McpConfigPath, by the names written
 	// there, for a runtime that has to be granted them (harness.RunRequest).
@@ -65,8 +70,11 @@ type runtimeConfig struct {
 // Everything here happens before the harness starts, and everything it writes
 // is fingerprinted with the rest of the directory beforehand, so the router's
 // own scaffolding never comes back as one of the task's artifacts.
+//
+// `asks` adds the question tool (Tasks §3.2) to the run's MCP servers, beside
+// whatever the harness configured — see asks for which runs carry it.
 func (s *TaskService) prepareRuntime(
-	cfg domain.HarnessConfig, adapter harness.Adapter, workDir string,
+	cfg domain.HarnessConfig, adapter harness.Adapter, workDir string, asks bool,
 ) (runtimeConfig, error) {
 	var out runtimeConfig
 	var standing []string
@@ -92,8 +100,12 @@ func (s *TaskService) prepareRuntime(
 		}
 	}
 
-	if servers := enabledServers(cfg.McpServers); len(servers) > 0 {
-		path, names, err := writeMcpConfig(workDir, servers)
+	var ask *AskTool
+	if asks {
+		ask = s.askTool
+	}
+	if servers := enabledServers(cfg.McpServers); len(servers) > 0 || ask != nil {
+		path, names, err := s.writeMcpConfig(workDir, servers, ask)
 		if err != nil {
 			return runtimeConfig{}, err
 		}
@@ -275,10 +287,14 @@ type mcpDocument struct {
 	McpServers map[string]mcpEntry `json:"mcpServers"`
 }
 
+// mcpEntry is one server: a URL for the harness's own (http or sse), or a
+// command for the question tool, which a runtime starts over stdio.
 type mcpEntry struct {
 	Type    string            `json:"type"`
-	URL     string            `json:"url"`
+	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
 }
 
 // writeMcpConfig writes the enabled servers to a file the runtime can read,
@@ -289,12 +305,17 @@ type mcpEntry struct {
 // file lands inside the session's working directory at 0600 — the agent runs
 // there, so this is not a secrecy boundary against the agent itself, but it is
 // one against everything else on the host.
-func writeMcpConfig(workDir string, servers []uhp.McpServer) (string, []string, error) {
-	if workDir == "" {
+//
+// `ask`, when set, is the question tool, written beside the harness's servers
+// under askuser.ServerName. It carries no credential, so a run whose session
+// has no directory gets the document itself back in place of a path rather
+// than losing the tool: asking needs nothing from a workspace that files do.
+func (s *TaskService) writeMcpConfig(workDir string, servers []uhp.McpServer, ask *AskTool) (string, []string, error) {
+	if workDir == "" && len(servers) > 0 {
 		return "", nil, fmt.Errorf("%w: mcp servers need a session working directory; set UHP_WORKSPACE",
 			ErrFilesUnsupported)
 	}
-	doc := mcpDocument{McpServers: make(map[string]mcpEntry, len(servers))}
+	doc := mcpDocument{McpServers: make(map[string]mcpEntry, len(servers)+1)}
 	for _, m := range servers {
 		entry := mcpEntry{Type: transportOf(m), URL: m.URL, Headers: map[string]string{}}
 		for k, v := range m.Headers {
@@ -308,6 +329,33 @@ func writeMcpConfig(workDir string, servers []uhp.McpServer) (string, []string, 
 		}
 		doc.McpServers[sanitizeSkillName(m.Name)] = entry
 	}
+	if ask != nil {
+		// A harness cannot configure a server under this name any more (see
+		// normalizeMcpServers), but one stored before it was reserved still
+		// can. The question tool takes the name, and the operator is told.
+		if _, taken := doc.McpServers[askuser.ServerName]; taken {
+			s.log.Warn("an MCP server configured on this harness is named like the server's own "+
+				"question tool, which takes its place for this run; rename it",
+				"name", askuser.ServerName)
+		}
+		doc.McpServers[askuser.ServerName] = mcpEntry{Type: "stdio", Command: ask.Command, Args: ask.Args}
+	}
+	// From the document rather than from the input, so a name is granted
+	// exactly as the runtime will know it — sanitized, and once even if two
+	// entries sanitized to the same name.
+	names := make([]string, 0, len(doc.McpServers))
+	for name := range doc.McpServers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	if workDir == "" {
+		inline, err := json.Marshal(doc)
+		if err != nil {
+			return "", nil, fmt.Errorf("service: encode mcp config: %w", err)
+		}
+		return string(inline), names, nil
+	}
 
 	path := filepath.Join(workDir, filepath.FromSlash(mcpConfigName))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -320,14 +368,6 @@ func writeMcpConfig(workDir string, servers []uhp.McpServer) (string, []string, 
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", nil, fmt.Errorf("service: write mcp config: %w", err)
 	}
-	// From the document rather than from the input, so a name is granted
-	// exactly as the runtime will know it — sanitized, and once even if two
-	// entries sanitized to the same name.
-	names := make([]string, 0, len(doc.McpServers))
-	for name := range doc.McpServers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	return path, names, nil
 }
 

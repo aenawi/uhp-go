@@ -79,12 +79,12 @@ below.
 How much of that the runtime enforces itself differs per base, and this server does not
 overstate it:
 
-| Base | Tool block | Skill loading | Per-run MCP | System prompt |
-|---|---|---|---|---|
-| `claude-code` | `--disallowedTools` (executed) | standing instruction | `--mcp-config` (executed) | prompt text — by decision |
-| `grok-cli` | `--disallowed-tools` (verified) | standing instruction | none — refused at config time | prompt text — by decision |
-| `pi` | `--exclude-tools` (verified) | `--skill` (verified) | none — refused at config time | prompt text — by decision |
-| `codex`, `opencode` | standing instruction | standing instruction | none — refused at config time | prompt text — no flag exists |
+| Base | Tool block | Skill loading | Per-run MCP | System prompt | Questions |
+|---|---|---|---|---|---|
+| `claude-code` | `--disallowedTools` (executed) | standing instruction | `--mcp-config` (executed) | prompt text — by decision | `ask_user` over MCP (executed) |
+| `grok-cli` | `--disallowed-tools` (verified) | standing instruction | none — refused at config time | prompt text — by decision | in prose |
+| `pi` | `--exclude-tools` (verified) | `--skill` (verified) | none — refused at config time | prompt text — by decision | in prose |
+| `codex`, `opencode` | standing instruction | standing instruction | none — refused at config time | prompt text — no flag exists | in prose |
 
 The last column is the one that is uniform, and deliberately. `claude-code`
 (`--append-system-prompt`), `grok-cli` (`--rules`) and `pi` (`--append-system-prompt`) each
@@ -133,6 +133,39 @@ Run the probe after every upgrade.
 Where a runtime cannot hard-block a tool, the restriction is conveyed as a standing
 instruction and described to the model as unenforced — never dropped. §4.3 is explicit
 that dropping it is the worst outcome: the operator believes a tool is off, and it is not.
+
+### The question tool
+
+The last column is Tasks §3.2: how an agent puts a question to the person. A base with no
+question tool of its own is given one named `ask_user`, and here that tool is `uhpd` itself.
+Every `claude-code` run carries one more MCP server, named `uhpd`, of type `stdio`, whose
+command is the running `uhpd` binary with the argument `ask-user-mcp`. It goes in the same
+generated configuration as the harness's own servers, or into `--mcp-config` as the document
+itself when the session has no directory to write one in. It is granted with
+`--allowedTools mcp__uhpd__*`, and Claude Code's own `AskUserQuestion` is added to
+`--disallowedTools`, because in `-p` mode that one asks a terminal nobody is at. A harness
+may not name an MCP server `uhpd`: the two would be one entry, and the question tool would
+vanish behind the operator's server.
+
+The tool decides nothing but whether a question is well formed. A bad one goes back to the
+model as the tool's error, so it asks again properly. The server reads the call and its
+result off the CLI's stream and ends the turn at the result — with `SIGTERM`, because Claude
+Code writes its transcript some time after the steps it records, and handling the signal is
+what makes it write the rest. Measured on 2.1.332, a `claude` killed at that result left no
+transcript at all, and the answering turn's `--resume` failed with no reason given. Stopped
+with `SIGTERM`, the same run exited within a tenth of a second with the call and its result
+saved, and the resumed model saw both before the answer.
+See [ADR-0012](adr/0012-a-question-ends-the-turn-at-the-tools-result.md).
+
+"Executed" here is two runs. First the real `claude` 2.1.332 ran the real argv against a
+loopback stand-in for the Anthropic API that played the model: the stand-in called the tool,
+`uhpd` ended the turn and accepted the answer, and the stand-in's request log showed what the
+resumed model was sent. That proves the mechanism. Then the same conformance checks, T-13 and
+T-14, ran against a real model (`claude-sonnet-5`, 2026-11-29). It found the tool through
+`ToolSearch`, called it when the task told it to, and answered from the resumed session, and
+both checks passed — see [docs/conformance.md](conformance.md). A task sent with
+`store: false`, or served in a protocol version before `2026-10-19`, is not given the tool;
+see [Questions for the person](api.md#questions-for-the-person).
 
 ## Extending with a new harness
 

@@ -26,3 +26,17 @@ func isolateProcessGroup(cmd *exec.Cmd) {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// terminateProcessGroup asks the child's whole group to stop, with the signal a
+// CLI is written to handle — unlike the SIGKILL a cancel sends, which nothing
+// can handle. Claude Code writes its transcript some time after the steps it
+// records, and handling the signal is what makes it write the rest: measured on
+// 2.1.332, a run killed at the result of a tool call left no transcript at all,
+// so `--resume` found no conversation, while the same run sent SIGTERM exited in
+// under a tenth of a second with the call and its result saved.
+func terminateProcessGroup(cmd *exec.Cmd) error {
+	if cmd.Process == nil {
+		return nil
+	}
+	return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+}

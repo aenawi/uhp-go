@@ -102,3 +102,21 @@ output.
 - **Implement the optional capabilities first.** Each is a project in its own right, and none
   is required at any class. They stay open, as features, rather than as conditions on being
   current.
+
+## Amendment, 2026-11-29: one optional capability is implemented, from the version that added it
+
+Questions for the person (`input_requests`, Tasks §3.2) are implemented — see
+[ADR-0012](0012-a-question-ends-the-turn-at-the-tools-result.md) — and discovery reports
+the capability `true`. T-13 and T-14 are therefore measured, and the gate refuses them as it
+refuses any skip of a capability reported true. The other eight stay as this record describes.
+
+The rule above for tightenings is applied to the feature too, because a question changes what
+`incomplete` means to a client. In `2026-08-11` an `incomplete` response says a budget stopped
+the work, and only `2026-10-19` adds `input_required`. So a request served in a version from
+before `2026-10-19` is not given the question tool. Its agent asks in prose and its task
+completes, the way every task did in that version. The negotiated version reaches the service
+as `CreateTaskRequest.WithoutQuestions`, the same comparison (`servedAtLeast`) the harness-write
+refusals use. Such a request is refused an `input_response` item with `400 invalid_input`, as
+every request was before this server asked anything. It still passes over a question an earlier
+turn left standing, as any later turn does, so that question cannot be answered after a turn
+has run past it.

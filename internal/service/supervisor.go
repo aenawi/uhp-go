@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/domain"
 	"github.com/aenawi/uhp-go/internal/harness"
 	"github.com/aenawi/uhp-go/uhp"
@@ -61,6 +62,14 @@ type Run struct {
 	// exactly the outcome UHP forbids for a cancelled task.
 	cancel func()
 	done   chan struct{}
+
+	// stop ends the run gently, so the runtime can save its own state first,
+	// or is nil for an adapter that can only be cancelled. It is how a run is
+	// ended on a question (Tasks §3.2): the answer resumes the runtime's own
+	// session, and a runtime killed outright may not have saved its last steps
+	// — Claude Code 2.1.332 writes its transcript some time after the steps it
+	// records, and only a signal it can handle makes it write the rest.
+	stop func()
 
 	// cancelAsked records that somebody asked for this run to stop — a client
 	// cancelling the task or its session, or the session being deleted out
@@ -189,6 +198,22 @@ func stepBudgetSpent(steps int, max int, edge harness.StepEdge) bool {
 	}
 }
 
+// stopGently ends the run with its gentle stop where it has one, and cancels it
+// where it does not. Like a budget's cancel, it is this server's own stop, so it
+// does not mark the run as one somebody asked to cancel.
+func (r *Run) stopGently() {
+	if r.cancelAsked.Load() {
+		// Somebody's cancel is already killing the run, and outranks this
+		// stop when the run is labelled (stoppedBy).
+		return
+	}
+	if r.stop != nil {
+		r.stop()
+		return
+	}
+	r.cancel()
+}
+
 // requestCancel stops the run and remembers that the stop was asked for.
 //
 // Every caller acting on somebody's behalf goes through here rather than
@@ -306,6 +331,12 @@ type supervisor struct {
 	// concurrently in the same session."
 	bySession map[string]*Run
 
+	// starting holds the sessions a continuation is being started in, from the
+	// moment it is resolved until its run is in bySession. Without it, two
+	// requests could both find a session free in the time between that check
+	// and the fork — and two answers to one question could both be accepted.
+	starting map[string]bool
+
 	// live counts the run slots currently held and maxLive bounds them.
 	//
 	// This is a bound on processes, not on requests, which is why it lives here
@@ -334,9 +365,30 @@ func newSupervisor(maxLive int) *supervisor {
 	return &supervisor{
 		byTask:    make(map[string]*Run),
 		bySession: make(map[string]*Run),
+		starting:  make(map[string]bool),
 		feeds:     make(map[string]*Feed),
 		maxLive:   maxLive,
 	}
+}
+
+// claimSession reserves a session for one task to start in, reporting false
+// when another is already starting there. The release is idempotent, like the
+// one acquire returns, for the same reason.
+func (s *supervisor) claimSession(sessionID string) (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.starting[sessionID] {
+		return nil, false
+	}
+	s.starting[sessionID] = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			delete(s.starting, sessionID)
+			s.mu.Unlock()
+		})
+	}, true
 }
 
 // feed returns a harness's live event stream, minting it if this is the first
@@ -511,13 +563,18 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 	// ceiling too.
 	steps := 0
 
+	// The run's calls to ask_user, followed until one is accepted (Tasks
+	// §3.2). Kept here for the reason the step count is: this goroutine is the
+	// task's only writer, and a question is one more thing that stops a run.
+	var questions questionWatch
+
 	for {
 		var upd harness.RunUpdate
 		select {
 		case u, open := <-updates:
 			if !open {
 				stopped := stoppedBy(budgetStop, run.cancelAsked.Load())
-				for _, ev := range s.settleUnreported(ctx, task, seq, rs, stopped, budgetStop) {
+				for _, ev := range s.settleUnreported(ctx, task, seq, rs, stopped, budgetStop, questions.accepted) {
 					run.publish(ev)
 				}
 				return
@@ -594,6 +651,25 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 			}
 		}
 
+		// A question the tool accepted ends the turn (Tasks §3.2, ADR-0012),
+		// by the path a budget stops one: the server stops the process rather
+		// than trusting the model to stop, because a model that goes on after
+		// asking would be working on a guess the question existed to avoid.
+		// The stop lands at the call's result rather than at the call, so the
+		// runtime's own transcript — which the answering turn resumes from —
+		// holds the call and its answer as a pair.
+		//
+		// First to stop the run wins here as everywhere: a question asked
+		// after a budget fired is not one the turn ended on.
+		//
+		// Gently, unlike a budget: the answer resumes the runtime's own
+		// session, so the runtime has to be let save it (see Run.stop).
+		if budgetStop == "" && questions.accepts(upd) {
+			budgetStop = uhp.ReasonInputRequired
+			s.log.Info("the agent asked the person a question; ending the turn on it", "task_id", task.ID)
+			run.stopGently()
+		}
+
 		// Once a budget has stopped a run, the terminal update the adapter
 		// eventually produces is a report of the teardown *this* server caused,
 		// whatever the adapter calls it — so it is relabelled rather than
@@ -634,14 +710,15 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 		// the wall clock's (#72). There are two budgets now, and a step ceiling
 		// reported as `reason: "timeout"` would tell a client to wait and retry
 		// where what it needs to do is ask for more steps.
-		if stopped := stoppedBy(budgetStop, run.cancelAsked.Load()); stopped != "" && relabelableTerminal(upd.Type) {
+		if stopped := stoppedBy(budgetStop, run.cancelAsked.Load()); stopped != "" &&
+			relabelableAfter(budgetStop, upd.Type) {
 			if upd.Err != nil {
 				// Not lost, only kept out of the response: neither `incomplete`
 				// nor `cancelled` carries an error object, and an operator
 				// reading the log is the one who needs to know what the CLI
 				// said as it died.
-				s.log.Info("harness reported a failure after its budget expired",
-					"task_id", task.ID, "harness_error", upd.Err.Error())
+				s.log.Info("harness reported a failure as this server stopped it",
+					"task_id", task.ID, "stopped_for", budgetStop, "harness_error", upd.Err.Error())
 			}
 			upd.Err = nil
 			if stopped == uhp.StatusCancelled {
@@ -650,6 +727,7 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 			} else {
 				upd.Type = harness.UpdateIncomplete
 				upd.Reason = budgetStop
+				upd.Question = questions.accepted
 			}
 		}
 
@@ -741,14 +819,18 @@ func (s *TaskService) dropUnstored(ctx context.Context, run *Run, task *domain.T
 // `reason` is which budget did the stopping, and is read only when `stopped` is
 // `incomplete` — the two always arrive together from the one caller, because
 // stoppedBy derives the first from the second.
+//
+// `question` is the question the run was stopped on, when the stop was one, and
+// goes into the response the way applyUpdate puts it there.
 func (s *TaskService) settleUnreported(
 	ctx context.Context, task *domain.Task, seq *sequencer, rs *runState,
-	stopped uhp.ResponseStatus, reason string,
+	stopped uhp.ResponseStatus, reason string, question *askuser.Question,
 ) []uhpgo.Event {
 	if isTerminalStatus(task.Status) {
 		return nil
 	}
 
+	var asked []uhpgo.Event
 	evType := "response.failed"
 	switch stopped {
 	case uhp.StatusCancelled:
@@ -761,6 +843,7 @@ func (s *TaskService) settleUnreported(
 		task.Error = nil
 		task.IncompleteDetails = map[string]any{"reason": reason}
 		evType = "response.incomplete"
+		asked = questionEvents(task, reason, question, seq)
 	default:
 		task.Status = uhp.StatusFailed
 		task.Error = &uhp.Error{
@@ -779,7 +862,7 @@ func (s *TaskService) settleUnreported(
 	if err != nil && !s.taskGone(ctx, task.ID) {
 		s.log.Error("persist terminal state failed", "error", err, "task_id", task.ID)
 	}
-	return evs
+	return append(asked, evs...)
 }
 
 // stoppedBy names what stopped a run from outside the work itself, and so what
@@ -817,6 +900,21 @@ func stoppedBy(budgetStop string, cancelAsked bool) uhp.ResponseStatus {
 	default:
 		return ""
 	}
+}
+
+// relabelableAfter is relabelableTerminal for a run a stop reached, which is
+// the same answer except after a question.
+//
+// A question is the one stop that overwrites `completed` as well. A budget that
+// fires as the agent finishes finds whole work, and leaves it be; a question
+// that is followed by the agent finishing finds work done without the answer
+// the question was asked to get — the whole turn in one write, or a model that
+// went on after the call — and the question is still what the turn ended on.
+func relabelableAfter(budgetStop string, t harness.UpdateType) bool {
+	if budgetStop == uhp.ReasonInputRequired && t == harness.UpdateCompleted {
+		return true
+	}
+	return relabelableTerminal(t)
 }
 
 // relabelableTerminal reports whether a terminal update is one the teardown

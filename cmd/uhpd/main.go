@@ -7,6 +7,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/config"
 	"github.com/aenawi/uhp-go/internal/domain"
 	"github.com/aenawi/uhp-go/internal/harness"
@@ -251,7 +254,50 @@ func settleInterrupted(tasks *service.TaskService, log *slog.Logger) {
 	}
 }
 
+// serveAskUser is uhpd as the ask_user tool (Tasks §3.2): a harness CLI that
+// is given the tool starts `uhpd ask-user-mcp` as a child of its own and speaks
+// MCP to it over stdin and stdout. It reports whether args asked for that, and
+// the exit code if they did.
+//
+// The child reads no configuration, opens no file and no socket, and decides
+// nothing but whether a question is well formed. The turn is ended by the uhpd
+// that started the CLI, which reads the call off the CLI's stream — see
+// internal/askuser and ADR-0012.
+func serveAskUser(args []string, stdin io.Reader, stdout, stderr io.Writer) (handled bool, code int) {
+	if len(args) == 0 || args[0] != askuser.ServeArg {
+		return false, 0
+	}
+	if err := askuser.Serve(stdin, stdout); err != nil {
+		fmt.Fprintf(stderr, "uhpd %s: %v\n", askuser.ServeArg, err)
+		return true, 1
+	}
+	return true, 0
+}
+
+// askToolOption points the service at this very binary as the ask_user tool,
+// which is what makes every harness that can be given it able to ask.
+//
+// A binary that cannot find itself is a server that cannot offer questions, not
+// one that cannot start: it says so, reports input_requests false, and serves
+// everything else.
+func askToolOption(log *slog.Logger) []service.Option {
+	exe, err := os.Executable()
+	if err != nil {
+		log.Warn("cannot find this binary to serve the ask_user tool; no task can end on a question",
+			"error", err)
+		return nil
+	}
+	return []service.Option{service.WithAskTool(service.AskTool{Command: exe, Args: []string{askuser.ServeArg}})}
+}
+
 func main() {
+	// First of all, and before any logging: as the ask_user tool, stdout is
+	// the MCP channel, and one line of anything else on it is a corrupt
+	// message to the CLI on the other end.
+	if handled, code := serveAskUser(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
+
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := config.Load()
 
@@ -306,6 +352,7 @@ func main() {
 	if cfg.DefaultHarness != "" {
 		opts = append(opts, service.WithDefaultHarness(cfg.DefaultHarness))
 	}
+	opts = append(opts, askToolOption(log)...)
 	if cfg.SessionSharing {
 		// Logged at Info and not silently, because this is the line that makes
 		// the server answer requests carrying no credential. An operator

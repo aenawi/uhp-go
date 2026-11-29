@@ -276,6 +276,8 @@ func (s *TaskService) deleteSessionRows(ctx context.Context, id string) error {
 	if !found {
 		return fmt.Errorf("%w: %q", ErrSessionNotFound, id)
 	}
+	// No later turn of it can run, so its secrets have nothing left to mask.
+	s.secrets.forget(id)
 	return nil
 }
 

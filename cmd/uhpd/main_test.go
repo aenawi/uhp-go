@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/domain"
 	"github.com/aenawi/uhp-go/internal/service"
 	"github.com/aenawi/uhp-go/internal/store"
@@ -115,5 +116,32 @@ func TestAnUnreadableShareCountIsNotFatal(t *testing.T) {
 	}
 	if msg, _ := recs[0]["error"].(string); !strings.Contains(msg, "disk went away") {
 		t.Errorf("the failure is not in the line: %v", recs[0])
+	}
+}
+
+// `uhpd ask-user-mcp` is the question tool a harness CLI starts (Tasks §3.2):
+// MCP on stdin and stdout, and nothing else on stdout. Any other first argument
+// is not it, and uhpd goes on to serve HTTP.
+func TestUhpdServesTheQuestionToolWhenAskedTo(t *testing.T) {
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+	var out, errs bytes.Buffer
+	handled, code := serveAskUser([]string{askuser.ServeArg}, in, &out, &errs)
+	if !handled || code != 0 {
+		t.Fatalf("handled=%v code=%d stderr=%q", handled, code, errs.String())
+	}
+	var resp struct {
+		Result struct {
+			Tools []struct{ Name string } `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.Result.Tools) != 1 ||
+		resp.Result.Tools[0].Name != askuser.ToolName {
+		t.Fatalf("stdout = %q (%v); want one MCP response listing ask_user", out.String(), err)
+	}
+
+	for _, args := range [][]string{nil, {"--help"}, {"ask-user"}} {
+		if handled, _ := serveAskUser(args, strings.NewReader(""), &out, &errs); handled {
+			t.Errorf("serveAskUser(%v) took over", args)
+		}
 	}
 }

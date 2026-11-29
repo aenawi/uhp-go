@@ -102,6 +102,61 @@ UHP_API_KEYS=devkey UHP_WORKSPACE=/tmp/uhp-workspace UHP_SESSION_SHARING=1 ./bin
 UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=68 make conformance-gate
 ```
 
+### Since that run: questions for the person are claimed
+
+The server now implements `input_requests` (Tasks §3.2, [ADR-0012](adr/0012-a-question-ends-the-turn-at-the-tools-result.md))
+and its discovery document reports it `true`. Its two checks, T-13 and T-14, are therefore
+measured instead of not claimed, and the gate refuses them if they skip. A green full run is now
+**70/111 with 41 not claimed**. That number is a prediction until the gate runs, and the floor
+stays at 68 until a run measures it.
+
+What has been measured, on 2026-11-29: T-13 and T-14 against this server, the real `claude`
+2.1.332 and the real argv, with the Anthropic API played by a loopback stand-in that called the
+tool when told to:
+
+```
+PASS  T-13  asked inreq_fee64e9431db4d61b3077a9394bc3004 (choice, 2 options); 422 outside the
+            options, 409 for a stale id, answered once (completed), 409 again
+PASS  T-14  the secret appears in none of 4 places a client reads
+3/3 passed · 0 failed · 0 skipped · 0 errored   (--only D-01,T-13,T-14)
+```
+
+That proves the mechanism end to end: the `ask_user` server started by `claude`, the turn ended
+at the tool's result, the resumed session, and the secret kept out of every read. The
+stand-in's request log showed the resumed model sent the call and its result before the answer,
+and no request to it carried the secret. What it could not prove is that a real model calls the
+tool when T-13 tells it to.
+
+Then with a real model, the same day (2026-11-29T09:58Z): the same three checks, the suite at the
+recorded pin (`suite-revision.py --expect` matched), the `claude-code` harness with no `--model`,
+which ran `claude-sonnet-5`, and the CLI's own login. A server started with `UHP_WORKSPACE`, a
+harness store and `UHP_SESSION_SHARING=1`, which answered `conformance_class: full`:
+
+```
+PASS  T-13  asked inreq_8fedab4ac0184d718b45d6e83a8fa645 (choice, 2 options); 422 outside the
+            options, 409 for a stale id, answered once (completed), 409 again
+PASS  T-14  the secret appears in none of 4 places a client reads
+3/3 passed · 0 failed · 0 skipped · 0 errored   (--only D-01,T-13,T-14)
+```
+
+The model found the tool through Claude Code's `ToolSearch` and called it, each asking turn
+ended `incomplete` with only the question as its text, and the answering turns read `ANSWERED
+red` and `RECEIVED`. The two answering turns were counted at 4 tokens in, 17 out, 88,338 read
+from the prompt cache and 789 written to it. The two asking turns have no count (`usage: null`),
+because Claude Code reports its totals when a turn finishes and these were stopped first.
+
+That run measured T-13 and T-14 alone. The other 109 checks were last measured on 2026-11-28,
+before this change, so the score above stays 68 until the gate runs them all again:
+
+```bash
+UHP_API_KEY=devkey UHP_HARNESS_ID=chrn_… UHP_CLASS=full CONFORMANCE_FLOOR=70 make conformance-gate
+```
+
+The run before the fix is on record too. The first stand-in run failed both checks with "the
+task continued by the answer ended 'failed'": the turn had been ended with the cancel's
+`SIGKILL`, which left Claude Code no transcript, so the answering turn's `--resume` found no
+conversation. Ending it with `SIGTERM` is what turned both checks green.
+
 ### What "not claimed" means
 
 Since suite `2026.9.12` the suite carries series for capabilities the specification makes
@@ -762,14 +817,16 @@ as a `function_call` item and its result as a `function_call_output`; `codex`, `
 a call's edge and nothing more, and each needs a capture of its own before it reads more. T-12
 measures only the harness the gate names, so a green run says nothing about those four.
 
-**The optional capabilities of `2026-09-12` through `2026-10-19` are not implemented.** Plugins,
-Environments and Memories are whole chapters; session branching, questions for the person,
+**Eight of the nine optional capabilities of `2026-09-12` through `2026-10-19` are not
+implemented.** Plugins, Environments and Memories are whole chapters; session branching,
 `resume`, imported history, an idempotent harness create and harness retirement are
 capabilities inside chapters this server does implement. Each is optional at every class, each
 is reported `false`, and the `uhp` package models every object they define, so a Go client of
 another server can use them. They are features still open, not conditions of being current —
-43 of the suite's checks, every one not claimed rather than failed. `GET /v1/bases` and
-`If-Match` on a harness update are MAYs this server does not serve either.
+41 of the suite's checks, every one not claimed rather than failed. The ninth, questions for
+the person, is implemented, on `claude-code`, which is the one base that can be given the
+`ask_user` tool; the other four ask in prose. `GET /v1/bases` and `If-Match` on a harness
+update are MAYs this server does not serve either.
 
 **The score below has not been re-measured since #51, #52, #53, #59 and #62 landed.** Those
 changes add two endpoints, change the answer to a request the suite always makes (a task

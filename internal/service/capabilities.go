@@ -79,7 +79,15 @@ func (s *TaskService) withRouterCapabilities(h uhpgo.Harness) uhpgo.Harness {
 	// serving to everyone else.
 	caps := make([]uhpgo.Capability, 0, len(h.Capabilities)+2)
 	for _, c := range h.Capabilities {
-		if c != uhpgo.CapFilesIn && c != uhpgo.CapFilesOut {
+		switch {
+		case c == uhpgo.CapFilesIn, c == uhpgo.CapFilesOut:
+		// `input_requests` is the base's to claim — it can be given the
+		// question tool — and the deployment's to withdraw: without an ask
+		// tool to start, no task on any harness can ask, and discovery says
+		// input_requests false. A harness listing it then would contradict
+		// the document a client read first.
+		case c == uhpgo.CapInputRequests && !s.InputRequestsEnabled():
+		default:
 			caps = append(caps, c)
 		}
 	}

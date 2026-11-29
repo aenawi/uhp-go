@@ -391,6 +391,13 @@ client given it can stop guessing entirely and watch that response go terminal i
 asking this endpoint again. It is not a key the protocol defines — a `detail` object is open
 — so it is a courtesy from this implementation rather than something to rely on elsewhere.
 
+`response_id` is absent when the task in the way is still being started. A continuation holds
+its session from the moment it is resolved until its run is registered, so two requests
+continuing one session at the same moment cannot both start. That window used to be open, and
+it is the window in which two answers to one question could both have been accepted (see
+[Questions for the person](api.md#questions-for-the-person)). The task holding it has no id to
+watch yet, so the refusal names none.
+
 `retry_after_ms` is a floor and not a prediction: an agent works for minutes and nothing here
 knows when it will stop. **The task budget does not make it a real number, which is worth
 saying because it looks as though it should.** Past a run's remaining budget the session is
@@ -404,6 +411,28 @@ the floor is what is left.
 
 The field goes in the body and not in a `Retry-After` header: RFC 9110 §10.2.3 defines that
 header for `503`, `429` and the redirects, and this is a `409`.
+
+### The question tool is uhpd
+
+Every `claude-code` run is given an MCP server whose command is the running `uhpd` binary with
+the argument `ask-user-mcp`, and `claude` starts it as a child of its own when the agent first
+needs the tool (see [The question tool](harnesses.md#the-question-tool)). Two consequences
+are worth knowing.
+
+- **The binary is found once, at startup** (`os.Executable()`). Replacing it in place while
+  `uhpd` runs is fine: the next run starts whatever binary is at that path, and the tool's
+  protocol is the same. Deleting it is not: no task can ask until `uhpd` restarts, and a
+  `claude` that cannot start the tool reports it in its own output. A server that cannot find
+  its own binary at startup logs a `WARN` and reports `input_requests: false`.
+- **Secret answers are kept in memory, per session,** so each later turn in the session is
+  masked as well as the one that answered. They are written nowhere. A restart forgets them,
+  and from then on a later turn that repeats one is not masked; deleting the session forgets
+  them too.
+- **The child uses nothing it is given.** It inherits the environment `claude` was started
+  with, as every process the agent's CLI starts does, and reads none of it: no configuration,
+  no store, no file, no socket — it answers one tool over stdin and stdout. A question's
+  answer never passes through it: the next task carries the answer, and a secret answer
+  reaches that task's harness as a `UHP_ANSWER_…` variable set for that one run.
 
 ## Building the image
 

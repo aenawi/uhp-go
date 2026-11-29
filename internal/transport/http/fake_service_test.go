@@ -35,6 +35,7 @@ type fakeService struct {
 	filesEnabled             bool
 	harnessManagementEnabled bool
 	sessionSharingEnabled    bool
+	inputRequestsEnabled     bool
 
 	listSessions  func(context.Context, domain.SessionFilter) (domain.SessionPage, error)
 	getSession    func(context.Context, string) (*domain.Session, error)
@@ -97,11 +98,11 @@ func newFakeServer(f *fakeService) *Server {
 	return NewServer(f, slog.Default(), nil, 0)
 }
 
-// The three configuration answers the discovery document reports. They are
+// The four configuration answers the discovery document reports. They are
 // plain fields rather than function hooks because there is nothing to observe
 // about the call — the handler asks each one once and publishes the answer.
 //
-// Unlike everything else here, these three answer rather than panic when a test
+// Unlike everything else here, these four answer rather than panic when a test
 // leaves them out, and their zero value is the deployment that offers least. A
 // handler test that reaches one of them without setting it therefore gets
 // "switched off" instead of a panic naming the method — so a 501 from a file
@@ -109,3 +110,4 @@ func newFakeServer(f *fakeService) *Server {
 func (f *fakeService) FilesEnabled() bool             { return f.filesEnabled }
 func (f *fakeService) HarnessManagementEnabled() bool { return f.harnessManagementEnabled }
 func (f *fakeService) SessionSharingEnabled() bool    { return f.sessionSharingEnabled }
+func (f *fakeService) InputRequestsEnabled() bool     { return f.inputRequestsEnabled }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/uhp"
 	"github.com/aenawi/uhp-go/uhp/uhpgo"
 )
@@ -173,6 +174,25 @@ type CLIHarness struct {
 	// where the agent can read them and named in a standing instruction.
 	SkillArgs func(dirs []string) []string
 
+	// AskCall is how this runtime names a call to the server's ask_user tool
+	// in its own output — Claude Code's is `mcp__uhpd__ask_user` — or "" when
+	// it cannot be given the tool. The tool reaches a run as one more MCP
+	// server, so a declaration may set this only beside MCPArgs, and the call
+	// is read off the stream, so only where ParseLine reports a call's name,
+	// id and arguments.
+	//
+	// Build grants `input_requests` from it, the way it grants
+	// `cancellation` from the shared runner: no declaration claims the
+	// capability, it follows from the mechanism being wired. A runtime without
+	// one asks in prose and its task completes, which §3.2 allows.
+	AskCall string
+
+	// AskWithholds are the runtime's own tools that put a question to a person
+	// at a terminal, withheld from every run that carries ask_user. In `-p`
+	// mode there is no terminal and nobody at it, and a question asked there
+	// is one no client is ever shown.
+	AskWithholds []string
+
 	proc *process
 
 	healthMu sync.Mutex
@@ -229,15 +249,50 @@ func NewID(base string) string {
 // argument but cannot be answered here: both need a configured workspace, and
 // this package knows nothing about one. A harness that listed them would go on
 // listing them on a deployment that refuses every attachment.
+//
+// It adds `input_requests` for a declaration that wires the ask tool, on the
+// same argument: the capability is the mechanism being there, and a
+// declaration that listed it without AskCall would advertise questions no task
+// can ask. The router takes it off again on a deployment that cannot start the
+// tool — see service.withRouterCapabilities.
 func (h *CLIHarness) Build() *CLIHarness {
-	h.proc = newProcess(h.Binary, h.Prompt, h.argsFor, h.ParseLine, h.NewWatch)
+	h.proc = newProcess(h.Binary, h.Prompt, h.argsFor, h.parseLine, h.NewWatch)
 	h.declared = h.Capabilities
-	if !uhpgo.HasCapability(h.Capabilities, uhpgo.CapCancellation) {
-		// A fresh slice: h.declared must keep pointing at the declaration, and
-		// appending in place could write into the array behind it.
-		h.Capabilities = append(append([]uhpgo.Capability{}, h.Capabilities...), uhpgo.CapCancellation)
+	// A fresh slice: h.declared must keep pointing at the declaration, and
+	// appending in place could write into the array behind it.
+	caps := append([]uhpgo.Capability{}, h.Capabilities...)
+	if !uhpgo.HasCapability(caps, uhpgo.CapCancellation) {
+		caps = append(caps, uhpgo.CapCancellation)
 	}
+	if h.asks() && !uhpgo.HasCapability(caps, uhpgo.CapInputRequests) {
+		caps = append(caps, uhpgo.CapInputRequests)
+	}
+	h.Capabilities = caps
 	return h
+}
+
+// asks reports whether this runtime can be given the ask tool at all.
+func (h *CLIHarness) asks() bool { return h.AskCall != "" && h.MCPArgs != nil }
+
+// parseLine is ParseLine, plus the one thing a stateless parser cannot be
+// trusted to remember: which tool call is the server's question. A call to
+// AskCall whose arguments make a question carries it, parsed by the same rules
+// the tool itself applied before it said yes; see [RunUpdate].Question.
+func (h *CLIHarness) parseLine(line string) []RunUpdate {
+	updates := h.ParseLine(line)
+	if !h.asks() {
+		return updates
+	}
+	for i := range updates {
+		u := &updates[i]
+		if u.Type != UpdateToolCall || u.ToolName != h.AskCall {
+			continue
+		}
+		if q, err := askuser.Parse(u.ToolArguments, time.Now()); err == nil {
+			u.Question = &q
+		}
+	}
+	return updates
 }
 
 // argsFor is BuildArgs plus whatever argv delivers this harness's own
@@ -255,8 +310,13 @@ func (h *CLIHarness) argsFor(req RunRequest) ([]string, error) {
 	if h.MCPArgs != nil && req.McpConfigPath != "" {
 		args = append(args, h.MCPArgs(req.McpConfigPath, req.McpServers)...)
 	}
-	if h.DisallowArgs != nil && len(req.DisabledTools) > 0 {
-		args = append(args, h.DisallowArgs(req.DisabledTools)...)
+	disabled := req.DisabledTools
+	if req.Asks && h.asks() && len(h.AskWithholds) > 0 {
+		// A fresh slice, so the request's own list is never written through.
+		disabled = append(append([]string{}, disabled...), h.AskWithholds...)
+	}
+	if h.DisallowArgs != nil && len(disabled) > 0 {
+		args = append(args, h.DisallowArgs(disabled)...)
 	}
 	if h.SkillArgs != nil && len(req.SkillDirs) > 0 {
 		args = append(args, h.SkillArgs(req.SkillDirs)...)
@@ -458,6 +518,12 @@ func (h *CLIHarness) Run(ctx context.Context, req RunRequest) (<-chan RunUpdate,
 
 func (h *CLIHarness) Cancel(ctx context.Context, taskID string) error {
 	return h.proc.cancelTask(ctx, taskID)
+}
+
+// Stop ends a run gently, so the runtime can save its own state first; see
+// [Stopper].
+func (h *CLIHarness) Stop(ctx context.Context, taskID string) error {
+	return h.proc.stopTask(ctx, taskID)
 }
 
 // validateModel rejects a model this harness does not advertise. An empty

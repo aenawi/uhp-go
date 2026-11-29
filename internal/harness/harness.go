@@ -10,6 +10,7 @@ package harness
 import (
 	"context"
 
+	"github.com/aenawi/uhp-go/internal/askuser"
 	"github.com/aenawi/uhp-go/internal/domain"
 	"github.com/aenawi/uhp-go/uhp"
 	"github.com/aenawi/uhp-go/uhp/uhpgo"
@@ -59,6 +60,21 @@ type RunRequest struct {
 	// them to a runtime that can block them; where it cannot, the router has
 	// already conveyed them as a standing instruction instead.
 	DisabledTools []string
+
+	// Asks says this run carries the server's ask_user tool (Tasks §3.2): the
+	// router has put it in the run's MCP configuration and named it among
+	// McpServers. A runtime with a question tool of its own that no one can
+	// answer from a task withholds it on such a run — see
+	// [CLIHarness].AskWithholds — so a question goes through the tool that ends
+	// the turn rather than one that waits on a terminal nobody is at.
+	Asks bool
+
+	// Env is environment for the harness process on top of the server's own,
+	// and empty for almost every run. What travels here is a secret answer to
+	// the run's question (Tasks §3.2), which reaches the harness by a variable
+	// its prompt names and never by the prompt itself — so it is set for the
+	// one turn that answers, and is in no record of the run.
+	Env map[string]string
 
 	// MaxStep is the resolved step budget for this run, or zero for unbounded.
 	//
@@ -319,6 +335,25 @@ type RunUpdate struct {
 	ToolName      string
 	ToolArguments string
 	ToolOutput    string
+
+	// Question is set on an [UpdateToolCall] that is a call to the server's
+	// ask_user tool, and carries the question its arguments ask. A call whose
+	// arguments break the tool's rules carries none: the tool refuses it and
+	// the model asks again, so it is not a question the turn can end on. The
+	// supervisor ends the turn at the call's result — see service.supervise.
+	Question *askuser.Question
+}
+
+// Stopper is implemented by adapters that can end a run gently — letting the
+// runtime save its own state before it goes — as well as cancel it outright.
+//
+// The server stops a run this way when the run is to be resumed: a question
+// for the person (Tasks §3.2), whose answer continues the runtime's own
+// session. A cancel and a budget still kill, which is the shared runner's
+// promise that a stop lands however wedged the runtime is. An adapter that
+// does not implement it is cancelled instead.
+type Stopper interface {
+	Stop(ctx context.Context, taskID string) error
 }
 
 // Adapter is the single interface every harness backend must satisfy.

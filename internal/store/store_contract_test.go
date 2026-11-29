@@ -86,6 +86,14 @@ func sampleTask(id, sessionID string, created time.Time) *domain.Task {
 				// summary's entries as objects, and tasks.md §3 shows them as
 				// {"type": "summary_text", ...}.
 				{Type: "reasoning", Summary: []map[string]any{{"type": "summary_text", "text": "thought"}}},
+				// A question the task ended on (Tasks §3.2): every field of
+				// the item has to come back, or an answer checked against
+				// the stored copy is checked against less than was asked.
+				{
+					ID: "inreq_1", Type: "input_request", Status: "completed", Kind: "choice",
+					Prompt: "Which colour?", ExpiresAt: created.Unix() + 600,
+					Options: []uhp.InputRequestOption{{ID: "red", Label: "Red"}, {ID: "blue", Label: "Blue"}},
+				},
 			},
 			Usage:              &uhp.Usage{InputTokens: 11, OutputTokens: 22, TotalTokens: 33, CacheReadTokens: 4},
 			Error:              &uhp.Error{Type: "harness_error", Code: "harness_failed", Message: "boom"},
@@ -112,6 +120,9 @@ func sampleTask(id, sessionID string, created time.Time) *domain.Task {
 			MimeType: "text/markdown",
 		}},
 		NativeSessionID: "native-abc",
+
+		VoidedInputRequests: []string{"inreq_earlier"},
+		InputRequestState:   domain.InputRequestAnswered,
 	}
 }
 
@@ -229,6 +240,14 @@ func assertTaskEqual(t *testing.T, want, got *domain.Task) {
 	}
 	if len(got.Output[2].Summary) != 1 || got.Output[2].Summary[0]["text"] != "thought" {
 		t.Fatalf("reasoning summary differs: got %+v", got.Output[2].Summary)
+	}
+	if q, wq := got.Output[3], want.Output[3]; q.ID != wq.ID || q.Kind != wq.Kind || q.Prompt != wq.Prompt ||
+		q.ExpiresAt != wq.ExpiresAt || len(q.Options) != 2 || q.Options[1] != wq.Options[1] {
+		t.Fatalf("input_request item differs: got %+v want %+v", q, wq)
+	}
+	if len(got.VoidedInputRequests) != 1 || got.VoidedInputRequests[0] != want.VoidedInputRequests[0] ||
+		got.InputRequestState != want.InputRequestState {
+		t.Fatalf("question bookkeeping differs: got voided=%v state=%q", got.VoidedInputRequests, got.InputRequestState)
 	}
 	if len(got.Artifacts) != len(want.Artifacts) {
 		t.Fatalf("artifact count differs: got %d", len(got.Artifacts))

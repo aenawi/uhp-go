@@ -34,6 +34,17 @@ type parsedInput struct {
 	// a CLI can be given, and reconstructing the request from them would
 	// answer "what did I send" with a description of what the harness got.
 	Items []json.RawMessage
+
+	// Answer is the request's one `input_response` item, answering the
+	// question the previous response ended on (Tasks §3.2), or nil. It adds
+	// nothing to Text: what the harness reads of it is composed by the service,
+	// which alone knows the question — and whether the answer is a secret that
+	// must never be written into a prompt at all.
+	Answer *service.Answer
+
+	// AnswerParam is where in `input` the answer stood, for a refusal's
+	// `param`.
+	AnswerParam string
 }
 
 // badInputError is returned for anything a client can fix by sending a
@@ -88,7 +99,7 @@ func parseInput(raw json.RawMessage) (parsedInput, error) {
 		// task was not created with.
 		out.Items = append(out.Items, append(json.RawMessage(nil), rawItem...))
 	}
-	if strings.TrimSpace(out.Text) == "" && len(out.Attachments) == 0 {
+	if strings.TrimSpace(out.Text) == "" && len(out.Attachments) == 0 && out.Answer == nil {
 		return parsedInput{}, badInput("input", "field 'input' carries neither text nor a file")
 	}
 	return out, nil
@@ -133,6 +144,12 @@ type inputItem struct {
 
 	// input_image
 	ImageURL string `json:"image_url"`
+
+	// input_response. The answer is left raw, so an answer that is not a
+	// string is refused as not fitting the question rather than as a body
+	// that would not decode.
+	InputRequestID string          `json:"input_request_id"`
+	Answer         json.RawMessage `json:"answer"`
 }
 
 func readItem(raw json.RawMessage, param string, out *parsedInput) error {
@@ -152,6 +169,13 @@ func readItem(raw json.RawMessage, param string, out *parsedInput) error {
 	default:
 		return badInput(param+".role",
 			"input role %q is not supported; continue a conversation with previous_response_id", item.Role)
+	}
+
+	// An answer is read by its type before anything else, so `content` beside
+	// it is refused rather than taken for a message: the item would otherwise
+	// pass the question over and be stored, answer and all, as it was sent.
+	if item.Type == "input_response" && len(item.Content) > 0 {
+		return badInput(param, "an input_response carries its answer in 'answer' and has no 'content'")
 	}
 
 	// A message item carries its parts in `content`, which is itself either a
@@ -180,7 +204,14 @@ func readContent(raw json.RawMessage, param string, out *parsedInput) error {
 		return badInput(param, "content must be a string or an array of content parts")
 	}
 	for i, p := range parts {
-		if err := readPart(p, fmt.Sprintf("%s[%d]", param, i), out); err != nil {
+		partParam := fmt.Sprintf("%s[%d]", param, i)
+		// An answer is not something a message says. Tasks §2 has it stand
+		// in `input` on its own, with no role, and one tucked into a message
+		// would be the person's words and an answer at once.
+		if p.Type == "input_response" {
+			return badInput(partParam, "an input_response stands in 'input' on its own, not inside a message")
+		}
+		if err := readPart(p, partParam, out); err != nil {
 			return err
 		}
 	}
@@ -224,19 +255,33 @@ func readPart(p inputItem, param string, out *parsedInput) error {
 		}
 		return badInput(param, "an input item has no 'type'")
 
-	// The two items 2026-10-19 added are refused like any other type this
-	// server does not read, with the reason named, because each is for a
-	// capability this server reports false. Tasks §3.3 asks exactly this of a
-	// server without `resume` (a SHOULD): refuse the item rather than read it
-	// as an empty or an ordinary task. §3.2 says nothing of `input_response`
-	// on a server without `input_requests`, but no task here ever ends on a
-	// question, so an answer has nothing to answer.
+	// The answer to the question the previous response ended on (Tasks
+	// §3.2). Read here and checked by the service, which holds the question:
+	// whether it is pending, whether it expired, whether this answer fits.
+	// What can be refused without it is refused here — a second answer, and
+	// one that does not say which question it answers.
+	case "input_response":
+		if strings.TrimSpace(p.InputRequestID) == "" {
+			return badInput(param+".input_request_id",
+				"an input_response names the input_request it answers in 'input_request_id'")
+		}
+		if out.Answer != nil {
+			return badInput(param, "a request carries at most one input_response (Tasks §3.2)")
+		}
+		var text string
+		isText := json.Unmarshal(p.Answer, &text) == nil && len(p.Answer) > 0 && string(p.Answer) != "null"
+		out.Answer = &service.Answer{RequestID: p.InputRequestID, Text: text, IsText: isText}
+		out.AnswerParam = param
+		return nil
+
+	// The other item 2026-10-19 added is refused like any type this server
+	// does not read, with the reason named, because it is for a capability
+	// this server reports false. Tasks §3.3 asks exactly this of a server
+	// without `resume` (a SHOULD): refuse the item rather than read it as an
+	// empty or an ordinary task.
 	case "resume":
 		return badInput(param, "input item type \"resume\" continues a turn the server cut short, "+
 			"and this server reports the resume capability false (Tasks §3.3)")
-	case "input_response":
-		return badInput(param, "input item type \"input_response\" answers a question a task ended on, "+
-			"and this server reports input_requests false, so no task here asks one (Tasks §3.2)")
 
 	default:
 		return badInput(param, "input item type %q is not supported", p.Type)

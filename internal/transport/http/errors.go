@@ -140,12 +140,14 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	// and promised by nobody.
 	var busy *service.SessionBusyError
 	if errors.As(err, &busy) {
+		detail := map[string]any{"retry_after_ms": retryAfterSessionBusy.Milliseconds()}
+		// Absent while the task in the way is still being started, when it
+		// has no id a client could watch yet.
+		if busy.TaskID != "" {
+			detail["response_id"] = busy.TaskID
+		}
 		writeErrorDetail(w, http.StatusConflict, typeInvalidRequest, "session_busy",
-			"this session already has a task in flight",
-			map[string]any{
-				"retry_after_ms": retryAfterSessionBusy.Milliseconds(),
-				"response_id":    busy.TaskID,
-			})
+			"this session already has a task in flight", detail)
 		return
 	}
 
@@ -222,6 +224,52 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusBadGateway, typeServerError, "harness_unavailable", err.Error())
 	}
+}
+
+// questionsVersion is the protocol version questions for the person arrived
+// in (Tasks §3.2).
+const questionsVersion = "2026-10-19"
+
+// writeAnswerError writes the three refusals an answer to a question can meet
+// (Tasks §3.2), reporting false for any other error. Each says what to do
+// differently: 409 the question is not pending, so read the session; 410 it
+// expired, so send a new task and the harness asks again; 422 the answer does
+// not fit, so send one that does — the question is still waiting for it.
+//
+// `param` is where the answer stood in `input`, which only the transport
+// knows, so these are written here rather than in writeServiceError.
+func writeAnswerError(w http.ResponseWriter, err error, param string) bool {
+	var notPending *service.InputNotPendingError
+	if errors.As(err, &notPending) {
+		detail := map[string]any{"input_request_id": notPending.RequestID}
+		if notPending.State != "" {
+			detail["state"] = notPending.State
+		}
+		writeErrorFull(w, http.StatusConflict, typeInvalidRequest, "input_not_pending",
+			"the response has no pending input request with this id: it never asked it, or it was "+
+				"answered, passed over by a later task, or let expire",
+			param+".input_request_id", detail)
+		return true
+	}
+	var expired *service.InputRequestExpiredError
+	if errors.As(err, &expired) {
+		writeErrorFull(w, http.StatusGone, typeInvalidRequest, "input_request_expired",
+			"the input request expired before this answer; send a new task and the harness asks again",
+			param+".input_request_id",
+			map[string]any{"input_request_id": expired.RequestID, "expires_at": expired.ExpiresAt})
+		return true
+	}
+	var invalid *service.InputResponseInvalidError
+	if errors.As(err, &invalid) {
+		detail := map[string]any{"input_request_id": invalid.RequestID, "kind": invalid.Kind}
+		if len(invalid.Options) > 0 {
+			detail["options"] = invalid.Options
+		}
+		writeErrorFull(w, http.StatusUnprocessableEntity, typeInvalidRequest, "input_response_invalid",
+			invalid.Reason+"; the input request is still pending", param+".answer", detail)
+		return true
+	}
+	return false
 }
 
 // paramForCapability names the request field a client can drop to stop being
