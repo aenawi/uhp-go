@@ -216,10 +216,23 @@ _Avoid_: API version, Semver, Release
 A Task the server itself cut short — a restart, a crash, a shutdown — rather than one the
 work ended, a Budget stopped, or a client cancelled. Reported `failed`, with
 `error.detail.reason: "interrupted"`, because Lifecycle §3 reserves `incomplete` for a Budget
-or a question and `cancelled` for a request. A run lives in the process that started it, so
-the next process finds these at boot and settles them; until then they read `in_progress`.
-A Task that asked not to be stored is dropped instead, since the one answer it was owed went
-with the process. Continued like any other Task, with `previous_response_id`; the protocol's
-`resume` item is a capability this server reports false.
+or a question and `cancelled` for a request. A run lives in the process that started it, so a
+process that is told to stop drains: it stops each run gently and settles it interrupted
+before it exits. One that dies without being told cannot, so the next process finds those at
+boot and settles them; until then they read `in_progress`. Either way a Task that asked not
+to be stored is dropped, since its record existed only for the run. An Interrupted Task is
+carried on by a Resume, or continued like any other Task, which leaves it behind — see
+[ADR-0013](docs/adr/0013-a-stop-drains-and-a-resume-carries-the-turn-on.md).
 _Avoid_: Crashed, Aborted, Orphaned (that is the state before the next process settles it),
 Cancelled (that is a client's request)
+
+**Resume**:
+The Task that carries on an Interrupted one, started by the protocol's `resume` item chained on
+it (Tasks §3.3). It runs as a continuation of the Session, and the harness is told in the
+server's words that its last Turn was cut off, before the person's note. Single-use: what
+became of an Interrupted Task — resumed, or passed over by any other Task in its Session — is
+recorded on that Task. Two other things in this repository are called resuming and are not
+this: a CLI's own resume of its session (`--resume`, `--session-id`), which every
+continuation uses and which a Resume uses too, and a stream resumed from `Last-Event-ID`.
+_Avoid_: Retry (that runs the work again from the start), Restart, Continue (any follow-up
+continues a Session; only this one carries on a cut Turn)

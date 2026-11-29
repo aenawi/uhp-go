@@ -121,3 +121,16 @@ refusals use. Such a request is refused an `input_response` item with `400 inval
 every request was before this server asked anything. It still passes over a question an earlier
 turn left standing, as any later turn does, so that question cannot be answered after a turn
 has run past it.
+
+## Amendment, 2026-11-29: a second one, `resume`
+
+Resuming an interrupted turn (`resume`, Tasks §3.3) is implemented — see
+[ADR-0013](0013-a-stop-drains-and-a-resume-carries-the-turn-on.md) — and discovery reports it
+`true`, so T-15 is measured and the gate refuses a skip of it. The other seven stay as this
+record describes.
+
+The same rule applies to the item that asks for one: a request served in a version before
+`2026-10-19` is refused a `resume` item with `400 invalid_input`, as every request was before
+this server could resume anything. Nothing else depends on the version. An interrupted response
+reads `failed` with a reason in every version, which is how this server already reported one,
+and a client that never sends the item never meets the capability.

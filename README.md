@@ -24,7 +24,10 @@ the four versions before it — an open specification modelled on the OpenAI Res
 `2026.10.19.post11`: core 41/41, extended 9/9, and every full check a server without the
 optional capabilities is measured on, 20/20. The 41 test capabilities the specification makes
 optional at every class — plugins, environments, memories, branching and two more — which
-this server reports `false` and does not claim. [docs/conformance.md](docs/conformance.md) has
+this server reported `false` and did not claim. Since that run one of them, `resume`, is
+implemented — a task cut short by a restart can be carried on — and its check, T-15, passes on
+its own, so the next full run should read 71/111 with 40 not claimed.
+[docs/conformance.md](docs/conformance.md) has
 the command, what each number covers, the run that failed before the last fix, and an honest
 list of what a green run still cannot see. Eight checks in the
 suite exist because this repository reported the gap: Sessions §5 was a `full` requirement

@@ -15,8 +15,13 @@ import (
 // interruptedMessage is the error message of a turn this server cut short. It
 // says what happened and what to do about it, which is what Errors §1 asks a
 // message to be, and it names no path or host.
+//
+// "Stopped or restarted" because the message is written at two moments: by a
+// process draining its runs as it shuts down, which cannot know whether it will
+// be started again, and by the next process at boot, for the runs a crash left.
 const interruptedMessage = "This task stopped before it finished because the server running it " +
-	"restarted. Send a new task with previous_response_id to continue the session."
+	"stopped or restarted. Send a resume item chained on this response to carry it on, or a new " +
+	"task with previous_response_id to continue the session."
 
 // SettleInterrupted ends every task a previous process left in_progress, and
 // reports how many it ended.
@@ -33,9 +38,8 @@ const interruptedMessage = "This task stopped before it finished because the ser
 // short is reported `failed`, with `error.detail.reason: "interrupted"`
 // ([uhp.InterruptedDetail]). Not `incomplete`, which means a budget or a
 // question stopped the work, and not `cancelled`, which means someone asked.
-// Tasks §3.3 adds what the cut left behind, which this server MAY say without
-// offering `resume` and does, because a client deciding whether to carry on
-// needs exactly that:
+// Tasks §3.3 adds what the cut left behind, which a client deciding whether to
+// carry on — with a `resume` item, see resume.go — needs exactly:
 //
 //   - workspace: `kept` when the session's working directory is still on disk,
 //     which it is unless something removed it, because UHP_WORKSPACE is a
@@ -82,12 +86,7 @@ func (s *TaskService) SettleInterrupted(ctx context.Context) (int, error) {
 		}
 		task.Status = uhp.StatusFailed
 		task.IncompleteDetails = nil
-		task.Error = &uhp.Error{
-			Type:    uhp.ErrorTypeHarness,
-			Code:    uhp.CodeHarnessError,
-			Message: interruptedMessage,
-			Detail:  s.interruptedDetail(task).Map(),
-		}
+		task.Error = s.interruptedError(task)
 		task.UpdatedAt = time.Now().UTC()
 		if err := s.store.UpdateTask(ctx, task); err != nil {
 			return settled, fmt.Errorf("%w: settle interrupted task %s: %w", ErrStorage, task.ID, err)
@@ -96,6 +95,18 @@ func (s *TaskService) SettleInterrupted(ctx context.Context) (int, error) {
 		settled++
 	}
 	return settled, nil
+}
+
+// interruptedError is the error a turn this server cut short is reported with:
+// harness_error, because the protocol has no code of its own for it, told apart
+// from a harness that failed by its detail's reason (Tasks §3.3).
+func (s *TaskService) interruptedError(task *domain.Task) *uhp.Error {
+	return &uhp.Error{
+		Type:    uhp.ErrorTypeHarness,
+		Code:    uhp.CodeHarnessError,
+		Message: interruptedMessage,
+		Detail:  s.interruptedDetail(task).Map(),
+	}
 }
 
 // interruptedDetail says what the cut left of a task's working directory.

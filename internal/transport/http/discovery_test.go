@@ -294,10 +294,11 @@ func TestEveryPublishedVersionIsServedAndTheNewestIsTheDefault(t *testing.T) {
 }
 
 // Lifecycle §2: a server MUST report false for a capability it does not
-// implement rather than omit it. These are the nine 2026-09-12 through
-// 2026-10-19 added, none of which this server offers — harness_retirement
-// false being the rule it follows rather than a gap: a deleted harness's
-// sessions are kept.
+// implement rather than omit it. These are the 2026-09-12 through 2026-10-19
+// additions this server does not offer — harness_retirement false being the
+// rule it follows rather than a gap: a deleted harness's sessions are kept —
+// plus input_requests, which a server assembled without the question tool, as
+// this test's is, does not offer either.
 func TestTheCapabilitiesThisServerLacksAreReportedFalseNotOmitted(t *testing.T) {
 	_, body := callJSON(t, newTestServer(), "GET", "/v1/uhp", "")
 	caps, ok := body["capabilities"].(map[string]any)
@@ -305,7 +306,7 @@ func TestTheCapabilitiesThisServerLacksAreReportedFalseNotOmitted(t *testing.T) 
 		t.Fatalf("no capabilities object: %v", body)
 	}
 	for _, c := range []string{
-		"harness_retirement", "input_history", "input_requests", "resume", "session_branching",
+		"harness_retirement", "input_history", "input_requests", "session_branching",
 		"harness_idempotency", "plugins", "environments", "memories",
 	} {
 		v, present := caps[c]
@@ -319,5 +320,18 @@ func TestTheCapabilitiesThisServerLacksAreReportedFalseNotOmitted(t *testing.T) 
 	}
 	if _, present := body["plugin_schemas"]; present {
 		t.Errorf("plugin_schemas = %v on a server that reports plugins false", body["plugin_schemas"])
+	}
+}
+
+// Tasks §3.3: a turn this server cut short can be resumed, on any deployment —
+// a resume is a continuation and needs no configuration.
+func TestResumeIsReported(t *testing.T) {
+	_, body := callJSON(t, newTestServer(), "GET", "/v1/uhp", "")
+	caps, _ := body["capabilities"].(map[string]any)
+	if caps["resume"] != true {
+		t.Errorf("capability resume = %v, want true", caps["resume"])
+	}
+	if body["conformance_class"] != "core" {
+		t.Errorf("conformance_class = %v; resume is optional at every class and moves none", body["conformance_class"])
 	}
 }

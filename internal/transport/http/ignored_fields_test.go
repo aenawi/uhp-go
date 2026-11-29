@@ -256,31 +256,3 @@ func TestBranchIsNamedOnlyWhenItAsksForABranch(t *testing.T) {
 		}
 	}
 }
-
-// Tasks §3.3: a server that does not report `resume` SHOULD refuse a resume
-// item with 400 invalid_input rather than read it as an ordinary task, and it
-// is refused naming why. (`input_response` used to be refused here too; this
-// server reports input_requests now, and input_test.go has what it does with
-// one.)
-func TestTheItemsOfCapabilitiesThisServerLacksAreRefused(t *testing.T) {
-	srv := newTestServer()
-	for item, word := range map[string]string{
-		`{"type":"resume","note":"carry on"}`: "resume",
-	} {
-		w := do(t, srv, "POST", "/v1/responses", strings.NewReader(
-			`{"input":[`+item+`],"previous_response_id":"resp_x","metadata":{"harness_id":"chrn_echo"}}`))
-		if w.Code != 400 {
-			t.Errorf("%s: status = %d, want 400: %s", item, w.Code, w.Body.String())
-			continue
-		}
-		var env struct {
-			Error struct{ Code, Message string }
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if env.Error.Code != "invalid_input" || !strings.Contains(env.Error.Message, word) {
-			t.Errorf("%s: error = %+v, want invalid_input naming %s", item, env.Error, word)
-		}
-	}
-}

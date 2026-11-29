@@ -272,6 +272,31 @@ func writeAnswerError(w http.ResponseWriter, err error, param string) bool {
 	return false
 }
 
+// resumeVersion is the protocol version resuming an interrupted turn arrived
+// in (Tasks §3.3).
+const resumeVersion = "2026-10-19"
+
+// writeResumeError writes the refusal a resume meets when the turn it names
+// cannot be carried on (Tasks §3.3), reporting false for any other error: 409
+// resume_not_pending, saying why — the response was not interrupted, or a later
+// task already resumed it or passed it over. Not retryable: Errors §4 says to
+// read the session, where the turn that carried it on, or ran after it, is.
+func writeResumeError(w http.ResponseWriter, err error) bool {
+	var notPending *service.ResumeNotPendingError
+	if !errors.As(err, &notPending) {
+		return false
+	}
+	message := "that response was not interrupted, so there is nothing to resume"
+	if notPending.State != "not_interrupted" {
+		message = "a later task in the session already resumed that response or passed it over; " +
+			"read the session to see what ran"
+	}
+	writeErrorFull(w, http.StatusConflict, typeInvalidRequest, "resume_not_pending", message,
+		"previous_response_id",
+		map[string]any{"previous_response_id": notPending.ResponseID, "state": notPending.State})
+	return true
+}
+
 // paramForCapability names the request field a client can drop to stop being
 // refused, or nothing when the request has no such field.
 //

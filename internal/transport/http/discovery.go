@@ -22,10 +22,12 @@ const UHPVersion = uhp.Version
 // That is honest only because each is additive to the one before and none of
 // the additions is something this server must do. Every new obligation of
 // 2026-09-12 through 2026-10-19 sits behind a capability — plugins,
-// environments, memories, branching, resume, imported history and an
-// idempotent harness create, all reported false, and questions for the person,
-// which an older client never sees because it never sends an answer and reads
-// a question as an `incomplete` response with the question in its text — except two rules of
+// environments, memories, branching, imported history and an idempotent
+// harness create, all reported false; questions for the person, which an older
+// client never sees because it never sends an answer and reads a question as an
+// `incomplete` response with the question in its text; and resuming an
+// interrupted turn, which an older client never asks for and which an
+// interrupted response already described, as `failed` with a reason — except two rules of
 // 2026-10-19 itself: harness writes refuse what they cannot store (§5.1), which
 // is applied to requests on 2026-10-19 and not to earlier ones (see
 // harness_handlers.go), and harness retirement (§5.3), which only a server
@@ -81,7 +83,8 @@ func servedAtLeast(r *http.Request, v string) bool {
 //
 // None of the capabilities 2026-09-12 through 2026-10-19 added moves the class.
 // Each is optional at every class, so a `full` server may report all of them
-// false — which this one does.
+// false. This one reports two of them true, input_requests and resume, and
+// its class is what it would be without them.
 //
 // There is no class below `core`, so it is the floor rather than a fourth
 // branch. If any of its three requirements ever becomes conditional, this
@@ -141,9 +144,16 @@ func capabilities(files, harnessManagement, sessionSharing, inputRequests bool) 
 		Idempotency: true,
 
 		// A task can end on a question for the person, on the harnesses that
-		// list `input_requests` (Tasks §3.2). The one capability 2026-09-12
-		// through 2026-10-19 added that this server implements.
+		// list `input_requests` (Tasks §3.2).
 		InputRequests: inputRequests,
+
+		// A turn this server cut short — a restart, a crash, a shutdown — can
+		// be carried on with a `resume` item (Tasks §3.3). Unconditional, like
+		// idempotency: a resume is a continuation, which every base here can
+		// run, and it needs no configuration. Without UHP_WORKSPACE the
+		// interrupted response says nothing about a working directory, and the
+		// resume carries on from the conversation.
+		Resume: true,
 
 		// The rest of what those versions added, none of it implemented here.
 		// Written out although false is the zero value, because Lifecycle §2
@@ -155,7 +165,6 @@ func capabilities(files, harnessManagement, sessionSharing, inputRequests bool) 
 		// a feature it lacks: a deleted harness's sessions are kept (§5.3).
 		HarnessRetirement:  false,
 		InputHistory:       false,
-		Resume:             false,
 		SessionBranching:   false,
 		HarnessIdempotency: false,
 		Plugins:            false,

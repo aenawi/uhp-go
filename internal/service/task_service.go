@@ -323,6 +323,12 @@ type CreateTaskRequest struct {
 	// reaches the harness by the text questionInput composes.
 	Answer *Answer
 
+	// Resume is the request's `resume` item, carrying on the response named in
+	// PreviousResponseID, which this server cut short (Tasks §3.3), or nil.
+	// It stands alone in `input`, so Input is empty beside it, and what the
+	// harness reads is composed by resumeInput.
+	Resume *Resume
+
 	// WithoutQuestions is a request served in a protocol version from before
 	// questions for the person (Tasks §3.2 arrived in 2026-10-19). Its task is
 	// not given the question tool, so it runs as every task in that version
@@ -729,8 +735,9 @@ func (s *TaskService) turnStarted(
 }
 
 // beginTurn claims a continuation's session and works out what the task's
-// input does to the session's question (Tasks §3.2). The release it returns is
-// safe to call however this went, and a new session has nothing to claim.
+// input does to the session's question (Tasks §3.2) and to its interrupted
+// turn (§3.3). The release it returns is safe to call however this went, and a
+// new session has nothing to claim.
 func (s *TaskService) beginTurn(ctx context.Context, req CreateTaskRequest, sessionID string) (turnInput, func(), error) {
 	release := func() {}
 	if req.PreviousResponseID != "" {
@@ -753,13 +760,29 @@ func (s *TaskService) beginTurn(ctx context.Context, req CreateTaskRequest, sess
 			return turnInput{}, func() {}, &SessionBusyError{SessionID: sessionID, TaskID: held.TaskID}
 		}
 	}
-	turn, err := s.questionInput(ctx, req, sessionID, time.Now())
+	turn, err := s.turnFor(ctx, req, sessionID)
 	if err != nil {
 		release()
 		return turnInput{}, func() {}, err
 	}
 	turn.secrets = append(turn.secrets, s.secrets.of(sessionID)...)
 	return turn, release, nil
+}
+
+// turnFor is what a task's input does to its session. A resume carries on the
+// session's interrupted turn, and touches no question: only a task that ran to
+// a question can be holding one, and a resume names a task that was cut short.
+// Anything else answers the session's question or passes it over, and passes
+// its interrupted turn over too.
+func (s *TaskService) turnFor(ctx context.Context, req CreateTaskRequest, sessionID string) (turnInput, error) {
+	if req.Resume != nil {
+		return s.resumeInput(ctx, req, sessionID)
+	}
+	turn, err := s.questionInput(ctx, req, sessionID, time.Now())
+	if err != nil || req.PreviousResponseID == "" {
+		return turn, err
+	}
+	return s.passOverInput(ctx, turn, sessionID)
 }
 
 // harnessForUnnamed is the harness a task that names none runs on.
@@ -1054,6 +1077,13 @@ func (s *TaskService) applyUpdate(ctx context.Context, task *domain.Task, upd ha
 
 	case harness.UpdateFailed:
 		task.Status = uhp.StatusFailed
+		// A run this server cut short to shut down: reported failed, as
+		// Lifecycle §3 has it, and told apart from a harness that failed by
+		// the reason in its detail (Tasks §3.3).
+		if errors.Is(upd.Err, errInterrupted) {
+			task.Error = s.interruptedError(task)
+			return s.terminal(ctx, task, seq, "response.failed", rs)
+		}
 		msg := "the harness could not complete the work"
 		if upd.Err != nil {
 			msg = upd.Err.Error()

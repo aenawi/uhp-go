@@ -84,6 +84,14 @@ type Run struct {
 	// doing (#76).
 	cancelAsked atomic.Bool
 
+	// interrupted is closed when this server cuts the run short because it is
+	// shutting down (Tasks §3.3). The supervisor goroutine reads it the way it
+	// reads the wall clock's timer, so it stays the task's only writer; closing
+	// it is the drain's whole part, and interruptOnce makes that safe to do
+	// from both places a run can be found draining (see supervisor.add).
+	interrupted   chan struct{}
+	interruptOnce sync.Once
+
 	// release gives back the run slot this run holds. The run owns the slot
 	// for exactly as long as it owns the harness process.
 	release func()
@@ -133,16 +141,35 @@ func newRun(
 	cancel, release func(),
 ) *Run {
 	return &Run{
-		TaskID:    taskID,
-		SessionID: sessionID,
-		log:       newEventLog(0),
-		feed:      feed,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		release:   release,
-		budget:    budget,
-		maxStep:   maxStep,
-		stepEdge:  stepEdge,
+		TaskID:      taskID,
+		SessionID:   sessionID,
+		log:         newEventLog(0),
+		feed:        feed,
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		interrupted: make(chan struct{}),
+		release:     release,
+		budget:      budget,
+		maxStep:     maxStep,
+		stepEdge:    stepEdge,
+	}
+}
+
+// interrupt tells the run's supervisor that this server is cutting it short.
+func (r *Run) interrupt() {
+	r.interruptOnce.Do(func() { close(r.interrupted) })
+}
+
+// closed reports whether ch is closed, without blocking. A nil channel is not.
+func closed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -356,6 +383,13 @@ type supervisor struct {
 	// closed feed per harness ever deleted rather than the window each one was
 	// retaining.
 	feeds map[string]*Feed
+
+	// draining is set once this process has begun to shut down (Drain), and
+	// from then on every run is cut short: those running when it was set, and
+	// any a request was still starting, which add interrupts as it registers
+	// them. drained counts both.
+	draining bool
+	drained  int
 }
 
 func newSupervisor(maxLive int) *supervisor {
@@ -469,11 +503,52 @@ func (s *supervisor) capacity() int { return s.maxLive }
 
 func (s *supervisor) add(r *Run) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.byTask[r.TaskID] = r
 	if r.SessionID != "" {
 		s.bySession[r.SessionID] = r
 	}
+	draining := s.draining
+	if draining {
+		s.drained++
+	}
+	s.mu.Unlock()
+	// A run that starts once the drain has begun is cut short at once. Its
+	// request was already past every check when the drain swept the runs it
+	// could see, and refusing it now would leave a process started and
+	// nobody supervising it.
+	if draining {
+		r.interrupt()
+	}
+}
+
+// interruptAll begins the drain: it marks the supervisor draining and cuts
+// short every run it holds.
+func (s *supervisor) interruptAll() {
+	s.mu.Lock()
+	s.draining = true
+	runs := make([]*Run, 0, len(s.byTask))
+	for _, r := range s.byTask {
+		runs = append(runs, r)
+	}
+	s.drained += len(runs)
+	s.mu.Unlock()
+	for _, r := range runs {
+		r.interrupt()
+	}
+}
+
+// running is every registered run, how many run slots are held — which counts
+// a run still being started as well, from the moment its request took the slot
+// until it registers or gives the slot back — and how many runs the drain has
+// cut short.
+func (s *supervisor) running() (runs []*Run, live, drained int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	runs = make([]*Run, 0, len(s.byTask))
+	for _, r := range s.byTask {
+		runs = append(runs, r)
+	}
+	return runs, s.live, s.drained
 }
 
 func (s *supervisor) remove(r *Run) {
@@ -568,6 +643,10 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 	// task's only writer, and a question is one more thing that stops a run.
 	var questions questionWatch
 
+	// Closed when this server is shutting down and cuts the run short (Tasks
+	// §3.3); nil once read, so it is acted on once.
+	interrupted := run.interrupted
+
 	for {
 		var upd harness.RunUpdate
 		select {
@@ -616,6 +695,31 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 			s.log.Info("task budget expired; stopping the run",
 				"task_id", task.ID, "budget", run.budget)
 			run.cancel()
+			continue
+		case <-interrupted:
+			// The process is shutting down, and a run cannot outlive it: its
+			// supervisor, its event log and its harness's pipes all go with
+			// it. So the run is cut short here, by this server, and settled
+			// interrupted — the one ending a client can carry on with a
+			// `resume` once the server is back (Tasks §3.3, ADR-0013).
+			//
+			// Gently, as a question's stop is: the resume continues the
+			// runtime's own session, and a runtime killed outright may not
+			// have saved its last steps (see Run.stop). And settled from the
+			// adapter's terminal update, like a budget, so the task is not
+			// reported over while its process is still writing into the
+			// session's directory.
+			//
+			// First to stop the run wins here as everywhere. A run a budget
+			// or a question is already stopping ends as that stop says, and
+			// a cancel somebody asked for outranks this (stoppedBy).
+			interrupted = nil
+			if budgetStop == "" {
+				budgetStop = uhp.ReasonInterrupted
+				s.log.Warn("the server is shutting down; cutting the run short, to be resumed",
+					"task_id", task.ID)
+				run.stopGently()
+			}
 			continue
 		}
 
@@ -670,6 +774,16 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 			run.stopGently()
 		}
 
+		// A run whose harness ended as the drain began is the shutdown's doing
+		// too, though nothing here stopped it yet. Both can be ready at once —
+		// a process manager that signals the whole group sends the CLI the same
+		// SIGTERM it sends uhpd — and the select above picks between ready
+		// cases at random, so the run's own ending can be read first. That
+		// ending may read `completed`, for the reason relabelableAfter gives.
+		if budgetStop == "" && relabelableAfter(uhp.ReasonInterrupted, upd.Type) && closed(interrupted) {
+			budgetStop = uhp.ReasonInterrupted
+		}
+
 		// Once a budget has stopped a run, the terminal update the adapter
 		// eventually produces is a report of the teardown *this* server caused,
 		// whatever the adapter calls it — so it is relabelled rather than
@@ -721,10 +835,17 @@ func (s *TaskService) supervise(ctx context.Context, run *Run, task *domain.Task
 					"task_id", task.ID, "stopped_for", budgetStop, "harness_error", upd.Err.Error())
 			}
 			upd.Err = nil
-			if stopped == uhp.StatusCancelled {
+			switch stopped {
+			case uhp.StatusCancelled:
 				upd.Type = harness.UpdateCancelled
 				upd.Reason = ""
-			} else {
+			case uhp.StatusFailed:
+				// The one stop that is reported failed: a turn this server
+				// cut short, which applyUpdate writes as interrupted.
+				upd.Type = harness.UpdateFailed
+				upd.Reason = ""
+				upd.Err = errInterrupted
+			default:
 				upd.Type = harness.UpdateIncomplete
 				upd.Reason = budgetStop
 				upd.Question = questions.accepted
@@ -851,6 +972,11 @@ func (s *TaskService) settleUnreported(
 			Code:    uhp.CodeHarnessError,
 			Message: "the harness closed its update stream without reporting a terminal state",
 		}
+		// Silence from an adapter this server was shutting down is the
+		// shutdown's doing, not a harness fault.
+		if stopped == uhp.StatusFailed && reason == uhp.ReasonInterrupted {
+			task.Error = s.interruptedError(task)
+		}
 	}
 	task.UpdatedAt = time.Now().UTC()
 
@@ -891,10 +1017,16 @@ func (s *TaskService) settleUnreported(
 // parameter each time would put the ranking's correctness in the hands of every
 // caller remembering to pass them in the right order. Empty is "no budget
 // stopped this run", which is every ordinary run.
+//
+// A shutdown is the one stop of this server's own that is not `incomplete`:
+// Lifecycle §3 reports a turn the server itself cut short `failed`, with the
+// reason `interrupted`, and Tasks §3.3 is what lets a client carry it on.
 func stoppedBy(budgetStop string, cancelAsked bool) uhp.ResponseStatus {
 	switch {
 	case budgetStop != "" && cancelAsked:
 		return uhp.StatusCancelled
+	case budgetStop == uhp.ReasonInterrupted:
+		return uhp.StatusFailed
 	case budgetStop != "":
 		return uhp.StatusIncomplete
 	default:
@@ -903,16 +1035,25 @@ func stoppedBy(budgetStop string, cancelAsked bool) uhp.ResponseStatus {
 }
 
 // relabelableAfter is relabelableTerminal for a run a stop reached, which is
-// the same answer except after a question.
+// the same answer except after a question or a shutdown.
 //
-// A question is the one stop that overwrites `completed` as well. A budget that
-// fires as the agent finishes finds whole work, and leaves it be; a question
-// that is followed by the agent finishing finds work done without the answer
-// the question was asked to get — the whole turn in one write, or a model that
+// Those two stops overwrite `completed` as well. A budget that fires as the
+// agent finishes finds whole work, and leaves it be; a question that is
+// followed by the agent finishing finds work done without the answer the
+// question was asked to get — the whole turn in one write, or a model that
 // went on after the call — and the question is still what the turn ended on.
+//
+// A shutdown's stop is the signal a CLI handles, and a CLI that handles it by
+// exiting 0 is read by the runner as a completion (process.run): truncated work
+// that reads as done. Relabelled, a run that really had finished at that
+// instant costs one resume that finds nothing left to do, which is the cheaper
+// mistake by far.
 func relabelableAfter(budgetStop string, t harness.UpdateType) bool {
-	if budgetStop == uhp.ReasonInputRequired && t == harness.UpdateCompleted {
-		return true
+	switch budgetStop {
+	case uhp.ReasonInputRequired, uhp.ReasonInterrupted:
+		if t == harness.UpdateCompleted {
+			return true
+		}
 	}
 	return relabelableTerminal(t)
 }
