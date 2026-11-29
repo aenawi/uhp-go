@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 6 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/), [`bakeoff`](bakeoff/) and [`agent-team`](agent-team/), which is all of Phase 1. Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 7 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/), [`pr-reviewer`](pr-reviewer/), [`bakeoff`](bakeoff/) and [`agent-team`](agent-team/), which is all of Phase 1, and [`approval-gate`](approval-gate/), the first of Phase 2. Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -17,7 +17,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | [built](pr-reviewer/) | [#134](https://github.com/aenawi/uhp-go/issues/134) |
 | 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | [built](bakeoff/) | [#135](https://github.com/aenawi/uhp-go/issues/135) |
 | 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | [built](agent-team/) | [#136](https://github.com/aenawi/uhp-go/issues/136) |
-| 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | blocked: `input_requests` | [#137](https://github.com/aenawi/uhp-go/issues/137) |
+| 7 | [`approval-gate`](#7-approval-gate) | An agent that stops and asks before a risky step | 2 | M–L | [built](approval-gate/) | [#137](https://github.com/aenawi/uhp-go/issues/137) |
 | 8 | [`survive-a-restart`](#8-survive-a-restart) | A long job that carries on after the server restarts | 2 | M | blocked: `resume` | [#138](https://github.com/aenawi/uhp-go/issues/138) |
 | 9 | [`fork-and-compare`](#9-fork-and-compare) | Try three fixes from the same point, keep the best | 2 | L | blocked: `session_branching` | [#139](https://github.com/aenawi/uhp-go/issues/139) |
 | 10 | [`import-a-chat`](#10-import-a-chat) | Start a task from a conversation held elsewhere | 2 | S | blocked: `input_history` | [#140](https://github.com/aenawi/uhp-go/issues/140) |
@@ -405,28 +405,37 @@ example a launch kit: brief, then copy, then review.
 
 ## Phase 2: waits on server work
 
-`uhpd` reports eight capabilities `false` in `internal/transport/http/discovery.go`. **None of
-them is a setting.** Each is a feature not built yet, and each is optional at every conformance
-class. (A ninth, `harness_retirement`, is false by choice: a deleted harness keeps its
-sessions.) HarnessRouter's own server reports all eight `true`, so every one of them can be
-built. They are work, not walls.
+`uhpd` reported eight capabilities `false` in `internal/transport/http/discovery.go` when this
+plan was written, and seven now that `input_requests` is built. **None of them is a setting.**
+Each is a feature not built yet, and each is optional at every conformance class. (A ninth,
+`harness_retirement`, is false by choice: a deleted harness keeps its sessions.)
+HarnessRouter's own server reports all eight `true`, so every one of them can be built. They are
+work, not walls.
 
 Each entry says what the capability is, why it is off, what it would take, and the example it
 unlocks.
 
 ### 7. approval-gate
 
+**Built:** [`examples/approval-gate`](approval-gate/), on `uhpd`'s new `input_requests`. The
+plan below is updated to match what was built, and the example's README has the detail.
+
 - **Capability:** `input_requests`. A task ends on a question for the person, and the next task
   answers it with an `input_response` item (Tasks §3.2).
-- **Why it is off:** not built. Today `uhpd` refuses an `input_response` item, because no task
-  here ever asks a question (`internal/transport/http/input.go`).
-- **What it takes:** a way for the agent to ask. HarnessRouter's runner gives the agent an
-  `ask_user` MCP tool, wired end to end on one base, while the others ask in prose. Here per-run
-  MCP only runs on `claude-code` today, so that is where it would start. The task then ends
-  `incomplete` with reason `input_required` and an `input_request` item, and the answer is
-  accepted on the next turn.
+- **The server work:** every `claude-code` run is given an `ask_user` tool, served over stdio MCP
+  by `uhpd` itself (`uhpd ask-user-mcp`). The server reads the call off the CLI's stream and
+  ends the turn at the tool's result, with `SIGTERM` so Claude Code saves the session the
+  answer resumes. The task ends `incomplete` with reason `input_required`, the question as its
+  last `input_request` item and as the last words of its message. The answer is checked —
+  `409`, `410`, `422` — and given to the harness with the question it answers. A `secret`
+  answer reaches the harness in an environment variable for one turn and is masked in
+  everything else. The other four bases ask in prose. See
+  [ADR-0012](../docs/adr/0012-a-question-ends-the-turn-at-the-tools-result.md) and
+  [Questions for the person](../docs/api.md#questions-for-the-person).
 - **The example:** an agent that pauses before a risky step (a deploy, a refund, a delete) for a
-  person's yes or no.
+  person's yes or no. It shows the question and its options and sends the answer as the next
+  turn. `--continue` answers a question that outlived the program, and `--log` keeps the
+  approval trail.
 
 ### 8. survive-a-restart
 
@@ -503,9 +512,9 @@ whose answer was lost, so a retried create cannot make two.
 ### A faster route to Phase 2
 
 The `uhp` client is meant to work against any conformant server, and it can already send
-`branch`, `uhp.Resume` and `uhp.InputResponse`. So `approval-gate`, `survive-a-restart` and
-`fork-and-compare` could be written against HarnessRouter Community Edition first, which reports
-those capabilities `true`. `toolkit-install`, `repo-fleet` and `remembering-support` would also
+`branch` and `uhp.Resume`. So `survive-a-restart` and `fork-and-compare` could be written
+against HarnessRouter Community Edition first, which reports those capabilities `true`
+(`approval-gate` no longer needs this route: `uhpd` reports `input_requests`). `toolkit-install`, `repo-fleet` and `remembering-support` would also
 need client calls first. The cost is that none of them could be checked against `uhpd` or in
 this repository's CI.
 
