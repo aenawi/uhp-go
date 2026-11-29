@@ -108,6 +108,8 @@ complete request and the response names the harness that served it. The default 
 none configured there is no honest guess, and the refusal lists the ids to choose from. Continuing a conversation is done by setting
 `previous_response_id` to a prior task's `id` — the router resolves the underlying session
 and, where the harness supports it, its native session/thread id (`--resume`, `--session`, etc.).
+A follow-up that names no harness runs on its session's, whatever the default: Sessions §1
+says a continuation uses the same harness, so there is nothing to choose.
 
 `model` is optional, and the response names one either way. Omit it and the harness runs on
 its own default; the response reports that default rather than an empty string, because a

@@ -219,9 +219,10 @@ func (e *NoDefaultHarnessError) Error() string {
 	}
 }
 
-// DefaultHarness is the harness a task that names none runs on (Tasks §1.2:
+// DefaultHarness is the harness a first task that names none runs on; a
+// follow-up stays on its session's (see harnessForUnnamed). Tasks §1.2:
 // "If `harness_id` is absent, the server MUST use a default harness and MUST
-// report which one it used in the response `metadata`.")
+// report which one it used in the response `metadata`."
 //
 // Two rules, in order:
 //
