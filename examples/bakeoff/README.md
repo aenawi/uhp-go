@@ -48,11 +48,11 @@ bakeoff: Pi, terse: first token after 2.0s
 bakeoff: Pi, terse: completed in 3.1s; tokens not reported; 0 files
 bakeoff: judging 2 answers blind, on Pi (probe/probe-model)
 bakeoff: Judged blind by Pi (probe/probe-model). Best: A, Pi (probe/probe-model).
-HARNESS      MODEL              STATUS                   FIRST TOKEN  TOTAL  TOKENS IN  TOKENS OUT  FILES  SCORE
-Pi, terse    probe/probe-model  completed                2.0s         3.1s                          0      8
+HARNESS      MODEL              STATUS                   FIRST TOKEN  TOTAL  TOKENS IN  TOKENS OUT  CACHE READ  CACHE WRITE  FILES  SCORE
+Pi, terse    probe/probe-model  completed                2.0s         3.1s                                                   0      8
 Claude Code                     not ready (unavailable)
 Codex CLI                       not ready (unavailable)
-Pi           probe/probe-model  completed                0.4s         1.4s                          2      9
+Pi           probe/probe-model  completed                0.4s         1.4s                                                   2      9
 OpenCode                        not ready (unavailable)
 Grok CLI                        not ready (unavailable)
 
@@ -133,6 +133,11 @@ sent, so they include the server starting the CLI.
 - **Tokens** are blank, not zero, where the server did not count them: a server that cannot count
   reports `usage: null`, and adding nulls up as zeros would show a free run that was not. On `uhpd`,
   `claude-code`, `codex` and `grok-cli` report tokens; `opencode` and `pi` do not.
+- **Cache read** and **cache write** are the tokens the server reports read from and written to a
+  prompt cache, blank where it reports none. They sit beside the input tokens, not inside them,
+  because the bases disagree: Claude Code counts them apart, and they are most of what its tasks
+  read, while Codex counts its cache reads within its input tokens. So compare `TOKENS IN` across
+  bases with both columns in view.
 - **Files** is what `SessionFiles` lists for the task's session, which is its own: each contestant
   works in a fresh one. Blank on a server that does not keep files (`files_output: false`; on `uhpd`,
   set `UHP_WORKSPACE`).
@@ -237,7 +242,8 @@ A run starts one task per contestant, all at once, plus one for `--judge`. Each 
 on the task you give it, so a run on five harnesses costs about what five people asking each agent
 once would. The judge reads every completed answer, so its input grows with them. `--dry-run`, and
 everything bakeoff reads before it starts, costs nothing. When the server counts tokens, the last
-line of the run adds them up; `uhpd` counts none for `pi` and `opencode`.
+line of the run adds them up, the prompt cache beside them, for the reason the cache columns give;
+`uhpd` counts none for `pi` and `opencode`.
 
 ## What it cannot do
 
@@ -270,7 +276,7 @@ incomplete and failed tasks; a broken stream read back with `Get`; Ctrl-C cancel
 the server, and a second Ctrl-C on a server that cannot cancel; every reason nothing starts; the dry
 run; an earlier run's files kept; and the judge, blind, failing over, refused, unreadable, with
 nothing to judge, and stopped by Ctrl-C. The live table's escape sequences, the model choice, the
-verdict parser and the fence are unit-tested.
+verdict parser, the fence and the cache columns are unit-tested.
 
 `failover` has its own tests against an `httptest` fake (`failover/failover_test.go`): each code on
 the list moving on, as a refusal and as a failed task; `invalid_input`, a failure off the list, an

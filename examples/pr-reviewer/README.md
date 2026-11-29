@@ -259,7 +259,9 @@ and writes. In `serve`, every push to an open pull request is a review, and a pu
 while one runs cancels it, so the cancelled part is spent too. A redelivery, a second delivery for
 a commit that has been reviewed, a draft, and a delivery for an old commit start no task. When the
 server reports token usage, the log says what each review took; `uhpd` reports none for `pi` and
-`opencode`.
+`opencode`. Tokens read from and written to a prompt cache are said beside the input tokens, not
+added to them: Claude Code counts them apart, and they are most of what a review reads, while Codex
+counts its cache reads within its input tokens.
 
 ## What it cannot do
 

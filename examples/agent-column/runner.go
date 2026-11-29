@@ -53,6 +53,8 @@ type runner struct {
 	stopped    error // why the batch stopped early, if it did
 	tokensIn   int
 	tokensOut  int
+	cacheRead  int             // tokens read from a prompt cache, as the server reports them
+	cacheWrite int             // and written to one
 	metered    int             // tasks that reported their tokens
 	unmetered  int             // tasks whose server could not count them
 	counted    map[string]bool // the tasks already added up, by id
@@ -423,6 +425,8 @@ func (r *runner) count(resp *uhp.Response) {
 	r.metered++
 	r.tokensIn += u.InputTokens
 	r.tokensOut += u.OutputTokens
+	r.cacheRead += u.CacheReadTokens
+	r.cacheWrite += u.CacheWriteTokens
 }
 
 func (r *runner) logf(format string, args ...any) {
