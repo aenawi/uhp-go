@@ -3,7 +3,7 @@
 Runnable Go programs that show what a UHP server does for a real product. Each one is a job
 someone would actually hand to an agent, built on `github.com/aenawi/uhp-go/uhp`.
 
-**Status: 3 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/) and [`pr-reviewer`](pr-reviewer/). Phase 1 runs on `uhpd` as it is today. Phase 2
+**Status: 4 of 13 built**, [`agent-column`](agent-column/), [`codepilot`](codepilot/), [`ask-your-db`](ask-your-db/) and [`pr-reviewer`](pr-reviewer/). Phase 1 runs on `uhpd` as it is today. Phase 2
 waits on server work, and each entry says what that work is. Each example is a GitHub issue
 under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Tracking](#tracking).
 
@@ -13,7 +13,7 @@ under the map, [#130](https://github.com/aenawi/uhp-go/issues/130); see [Trackin
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | [`agent-column`](#1-agent-column) | Run an agent once per row of a CSV | 1 | S–M | [built](agent-column/) | [#131](https://github.com/aenawi/uhp-go/issues/131) |
 | 2 | [`codepilot`](#2-codepilot) | A coding agent inside your own web app | 1 | M | [built](codepilot/) | [#132](https://github.com/aenawi/uhp-go/issues/132) |
-| 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | planned | [#133](https://github.com/aenawi/uhp-go/issues/133) |
+| 3 | [`ask-your-db`](#3-ask-your-db) | Ask your database a question, get a live dashboard | 1 | M | [built](ask-your-db/) | [#133](https://github.com/aenawi/uhp-go/issues/133) |
 | 4 | [`pr-reviewer`](#4-pr-reviewer) | Review every pull request, or a diff in CI | 1 | M | [built](pr-reviewer/) | [#134](https://github.com/aenawi/uhp-go/issues/134) |
 | 5 | [`bakeoff`](#5-bakeoff) | The same task on every harness, compared | 1 | S–M | planned | [#135](https://github.com/aenawi/uhp-go/issues/135) |
 | 6 | [`agent-team`](#6-agent-team) | A planner hires specialist agents that hand work along | 1 | L | planned | [#136](https://github.com/aenawi/uhp-go/issues/136) |
@@ -180,38 +180,51 @@ uses UHP's (`metadata.harness_id`, `/v1/sessions/{id}/files`).
 
 ### 3. ask-your-db
 
+**Built:** [`examples/ask-your-db`](ask-your-db/). The plan below is updated to match what
+was built, and the example's README has the detail.
+
 **The job.** Ask your database a question ("how did revenue move by region this quarter?")
 and get a dashboard that stays live.
 
 **How it works.**
 
-- Creates its own harness once (`CreateHarness`), and finds it again by name on later runs.
-  The harness has a system prompt and a skill (inline `SKILL.md`) that defines a
-  `dashboard.json` contract written for this repository.
-- Reads the schema (tables, columns, types, plus `--samples N` rows if asked) and attaches it as
-  a file (`Upload`, then an `input_file` item).
+- Four commands: `sample` writes a small shop database (customers, products, two years of
+  orders up to today), so it runs with no setup; `ask` asks a question or, with `--session`,
+  changes a dashboard; `open` draws a dashboard again; `serve` serves every dashboard as a page.
+- `--harness` picks the agent. ask-your-db then runs on a harness of its own on the same base,
+  made once with `CreateHarness`: a system prompt and a skill (inline `SKILL.md`) that defines a
+  `dashboard.json` contract written for this repository. Later runs find it by name, and the
+  name ends in a digest of the prompt and the skill, so changing either makes a new harness.
+- Reads the schema (each table's `CREATE` statement and row count, plus `--samples N` rows if
+  asked; no path, no connection) and attaches it as a file (`Upload`, then an `input_file`
+  item). The question is the input's text and the rest is the turn's `instructions`, so the
+  session's title is the question.
 - The agent writes `dashboard.json` (named SQL queries and chart specs) in its working
   directory. The example finds it in `SessionFiles` and downloads it, so the session *is* the
-  dashboard.
-- Go checks every statement before it runs: one statement, `SELECT` or `WITH` only, no `PRAGMA`
-  or `ATTACH`. The database is opened read-only (`mode=ro` and `PRAGMA query_only`), with a row
-  cap and a timeout. The agent never sees a connection string and never runs SQL itself.
-- A query that fails goes back to the agent on the same session with its error, for at most two
-  repair rounds.
-- Opening the dashboard again re-runs the SQL with no agent turn and no tokens. A follow-up
-  ("add churn by month") is a new turn with `previous_response_id`, and the agent edits the same
-  file.
-- Ships a generator for a small sample shop database (customers, products, orders), so it runs
-  with no setup.
-- Charts are `html/template` and inline SVG, with no JavaScript libraries.
+  dashboard. The file is read strictly: an unknown field is a problem.
+- Go checks every statement before it runs, on SQLite's tokens: one statement, `SELECT` or
+  `WITH` … `SELECT` only, no `PRAGMA`, `pragma_` function, `ATTACH` or `DETACH`. The database is
+  opened with `mode=ro` and `query_only`, a limit of zero attached databases, and a fresh
+  connection per query, with a row cap, a time limit and a size limit. `mode=ro` alone turned out
+  not to be enough: `VACUUM INTO` still copies the whole database to any path, and `ATTACH` still
+  creates files. The agent never sees a connection string and never runs SQL itself.
+- Everything wrong goes back to the agent at once, on the same session with
+  `previous_response_id`, for at most two repair rounds (`--repairs`). What is still wrong is drawn
+  as a failed panel that says why.
+- Opening the dashboard again (`open`, or a page of `serve`) re-runs the SQL with no agent turn
+  and no tokens. A follow-up ("add churn by month") is a new turn with `previous_response_id` on
+  the session's own harness, `schema.md` is sent again, and the agent edits the same file.
+- Charts are `html/template` and inline SVG, with no JavaScript at all: number, bar, line and
+  table. Ctrl-C cancels the running turn on the server.
 
 **Shows.** `CreateHarness` with `Skills` and `SystemPrompt`, files in and out, a session as a
-document, continuation used for self-repair.
+document, continuation used for self-repair, `Stream` and `Cancel`.
 
-**Go.** `database/sql` with `modernc.org/sqlite` (already a dependency), `html/template`, a
-tested SQL guard.
+**Go.** `database/sql` with `modernc.org/sqlite` (already a dependency) and its connection
+limits, `html/template`, a tested SQL guard.
 
-**Needs.** `files_input`, `files_output`, `harness_management`.
+**Needs.** `files_input`, `files_output` and `sessions`, plus `harness_management` until its
+harness exists.
 
 **Idea from.** The Dashboards kit (idea only).
 

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "title": "Revenue by region, this quarter",
+  "summary": "Paid orders only. This quarter runs from its first day to the latest order, and is compared with the same days a year earlier.",
+  "queries": {
+    "quarter_revenue": "WITH q AS (SELECT date(max(ordered_at), 'start of month', '-' || ((strftime('%m', max(ordered_at)) - 1) % 3) || ' months') AS start, max(ordered_at) AS stop FROM orders)\nSELECT ROUND(SUM(o.quantity * o.unit_price), 2) AS revenue\nFROM orders o, q\nWHERE o.status = 'paid' AND o.ordered_at >= q.start",
+    "change": "WITH q AS (SELECT date(max(ordered_at), 'start of month', '-' || ((strftime('%m', max(ordered_at)) - 1) % 3) || ' months') AS start, max(ordered_at) AS stop FROM orders),\nnow_rev AS (SELECT SUM(o.quantity * o.unit_price) AS r FROM orders o, q WHERE o.status = 'paid' AND o.ordered_at >= q.start),\nthen_rev AS (SELECT SUM(o.quantity * o.unit_price) AS r FROM orders o, q WHERE o.status = 'paid' AND o.ordered_at >= date(q.start, '-1 year') AND o.ordered_at <= datetime(q.stop, '-1 year'))\nSELECT ROUND(100.0 * (now_rev.r - then_rev.r) / then_rev.r, 1) AS change_pct FROM now_rev, then_rev",
+    "by_region": "WITH q AS (SELECT date(max(ordered_at), 'start of month', '-' || ((strftime('%m', max(ordered_at)) - 1) % 3) || ' months') AS start, max(ordered_at) AS stop FROM orders)\nSELECT c.region,\n  ROUND(SUM(CASE WHEN o.ordered_at >= q.start THEN o.quantity * o.unit_price END), 2) AS this_quarter,\n  ROUND(SUM(CASE WHEN o.ordered_at >= date(q.start, '-1 year') AND o.ordered_at <= datetime(q.stop, '-1 year') THEN o.quantity * o.unit_price END), 2) AS a_year_earlier\nFROM orders o JOIN customers c ON c.id = o.customer_id, q\nWHERE o.status = 'paid'\nGROUP BY c.region\nORDER BY this_quarter DESC",
+    "monthly": "SELECT strftime('%Y-%m', ordered_at) AS month, ROUND(SUM(quantity * unit_price), 2) AS revenue\nFROM orders\nWHERE status = 'paid'\nGROUP BY month\nORDER BY month",
+    "top_products": "WITH q AS (SELECT date(max(ordered_at), 'start of month', '-' || ((strftime('%m', max(ordered_at)) - 1) % 3) || ' months') AS start, max(ordered_at) AS stop FROM orders)\nSELECT p.name AS product, p.category, SUM(o.quantity) AS units, ROUND(SUM(o.quantity * o.unit_price), 2) AS revenue\nFROM orders o JOIN products p ON p.id = o.product_id, q\nWHERE o.status = 'paid' AND o.ordered_at >= q.start\nGROUP BY p.id\nORDER BY revenue DESC\nLIMIT 5"
+  },
+  "panels": [
+    {
+      "title": "Revenue this quarter",
+      "query": "quarter_revenue",
+      "chart": "number",
+      "prefix": "$"
+    },
+    {
+      "title": "Change on a year earlier",
+      "query": "change",
+      "chart": "number",
+      "suffix": "%",
+      "note": "Same days of the quarter, a year before."
+    },
+    {
+      "title": "Revenue by region",
+      "query": "by_region",
+      "chart": "bar",
+      "x": "region",
+      "y": [
+        "this_quarter",
+        "a_year_earlier"
+      ],
+      "prefix": "$"
+    },
+    {
+      "title": "Revenue by month",
+      "query": "monthly",
+      "chart": "line",
+      "x": "month",
+      "y": [
+        "revenue"
+      ],
+      "prefix": "$"
+    },
+    {
+      "title": "Top products this quarter",
+      "query": "top_products",
+      "chart": "table",
+      "y": [
+        "revenue"
+      ],
+      "prefix": "$"
+    }
+  ]
+}
